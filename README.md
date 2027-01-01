@@ -84,7 +84,9 @@ assert floor == "R0" and effective == "R1"
 
 ## Status
 
-Release `v0.2.0` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
+Release `v0.2.1` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
+
+> **Note on pytest frozen-test granularity (`0.2.x`):** Frozen-test execution checks verify full module path, class name, and test function identity (`tests/pkg/test_mod.py::test_fn`) so identically named tests in different modules never collide. Enforcement currently operates at test-function granularity; per-parameterized-instance enforcement and applicability matrices are planned for `v0.3.0`.
 
 ## License
 
