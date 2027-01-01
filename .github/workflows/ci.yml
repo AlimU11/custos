@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync
+
+      - name: Lint with ruff
+        run: uv run ruff check .
+
+      - name: Type-check with ty
+        run: uv run ty check --error-on-warning
+
+      - name: Run test suite (including Stage-0 self-tests)
+        run: uv run pytest
+
+      - name: Dogfood custos doctor and hygiene (including isolated wheel import)
+        run: |
+          uv run custos doctor
+          uv run custos hygiene

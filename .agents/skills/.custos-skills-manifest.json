@@ -1,0 +1,13 @@
+{
+  "custos_version": "0.1.0.dev0",
+  "skills": {
+    "api-audit": "77bf80701bc81664c37aa590ab669600a63d66ed3e009c98f4c85dcd34f5b5ed",
+    "api-design": "6cda46f77614a506b427965aca23f4beb7602e04437dc83bd865b18b447ef812",
+    "architecture-audit": "4f9940f03a3630e1d21f16f83b69a1a216ea9855f0a823806631a5d0e54f725e",
+    "change-workflow": "a42b771400ccea4125a940dffbfba5d98b81026abebaa6ea492b729b5b90182c",
+    "code-review": "542a218732916835c3dec39ee2c2ad96475c964e90a86362d877072368ce065b",
+    "release-audit": "8fecd011560c52084bb120b2d6b5c499813eb496748b32f43d55446ea7a579cd",
+    "spec-compliance": "a74bcad01644ad83a601b95bbe8808bcb9b4d36bb5ed857fd0ffdc840fa9b0b2",
+    "systematic-debugging": "b2162844eeaf85c08bc38ead5327b4be8f260d05917405f882e4562589f6a2d9"
+  }
+}
