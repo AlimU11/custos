@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
+from custos import __version__
 from custos.cli import EXIT_FAIL, EXIT_OK
 from custos.config import load_config
 from custos.gate import run_doctor
@@ -91,6 +93,48 @@ def test_skills_drift_is_detected_by_status_and_doctor(tmp_path: Path) -> None:
     doc_drifted = run_doctor(repo, cfg)
     assert doc_drifted.exit_code == EXIT_FAIL
     assert any(err["code"] == "skills.drift_detected" for err in doc_drifted.errors)
+
+
+def test_skills_version_mismatch_without_content_drift_passes_status_and_doctor(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(tmp_path)
+    cfg = load_config(repo)
+    assert run_skills_sync(repo, target=".agents/skills").exit_code == EXIT_OK
+
+    # Simulate CLI version bump where all 8 SKILL.md contents remain identical.
+    manifest_path = repo / ".agents" / "skills" / ".custos-skills-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["custos_version"] = "0.0.1"
+    manifest_path.write_text(
+        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    info = inspect_skills_status(repo, target=".agents/skills")
+    assert info["status"] == "version_behind"
+    assert info["content_drift"] is False
+    assert info["version_drift"] is True
+    assert info["drift"] is False
+
+    status_res = run_skills_status(repo, target=".agents/skills")
+    assert status_res.exit_code == EXIT_OK
+
+    doc_res = run_doctor(repo, cfg)
+    assert doc_res.exit_code == EXIT_OK
+
+    # Idempotent sync without --force skips rewriting unchanged manifest.
+    noop_sync = run_skills_sync(repo, target=".agents/skills")
+    assert noop_sync.exit_code == EXIT_OK
+    assert noop_sync.data["updated"] is False
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["custos_version"] == "0.0.1"
+
+    # Explicit force=True rewrites the manifest to the current CLI version.
+    forced_sync = run_skills_sync(repo, target=".agents/skills", force=True)
+    assert forced_sync.exit_code == EXIT_OK
+    assert forced_sync.data["updated"] is True
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["custos_version"] == __version__
+    assert inspect_skills_status(repo, target=".agents/skills")["version_drift"] is False
 
 
 def test_repo_root_skills_match_bundled_package_skills() -> None:

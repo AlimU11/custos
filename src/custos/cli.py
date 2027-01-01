@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NoReturn
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import ConfigError, CustosConfig, RiskDowngradeError, load_config
 from custos.evidence import run_evidence
-from custos.gate import run_archive_check, run_doctor, run_plan, run_tier, run_verify
+from custos.gate import run_accept, run_archive_check, run_doctor, run_plan, run_tier, run_verify
 from custos.hygiene import run_hygiene
 from custos.mutations import run_mutate
 from custos.skills import run_skills_status, run_skills_sync
@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument(
         "--stage",
         default="local",
-        choices=("local", "stand"),
+        choices=("local", "stand", "all"),
         help="Verification stage (default: local).",
     )
     p_verify.add_argument("--review", default=None, help="Path to SHA-bound review.json (R3+).")
@@ -146,6 +146,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--runner-python",
         default=None,
         help="Path to the project Python interpreter for test execution.",
+    )
+    p_verify.add_argument(
+        "--write-receipt",
+        default=None,
+        help="Write a compact SHA-bound JSON verification receipt to PATH.",
+    )
+
+    p_accept = subparsers.add_parser(
+        "accept", help="Verify all SHA-bound obligations and emit final acceptance verdict."
+    )
+    _add_common_flags(p_accept)
+    p_accept.add_argument("change", nargs="?", default=None, help="Optional OpenSpec change name.")
+    p_accept.add_argument("--base", required=True, help="Base Git revision.")
+    p_accept.add_argument("--head", default="HEAD", help="Target Git revision (default: HEAD).")
+    p_accept.add_argument("--frozen", default=None, help="Frozen PLAN commit SHA.")
+    p_accept.add_argument("--review", default=None, help="Path to SHA-bound review.json (R3+).")
+    p_accept.add_argument("--tier", default=None, help="Declared risk tier (R0-R4).")
+    p_accept.add_argument(
+        "--receipt",
+        dest="receipts",
+        action="append",
+        default=[],
+        help="Path to a SHA-bound JSON stage receipt (repeatable).",
+    )
+    p_accept.add_argument(
+        "--receipt-dir",
+        default=None,
+        help="Optional directory containing SHA-bound *.json stage receipts.",
     )
 
     p_archive = subparsers.add_parser("archive-check", help="Verify an archived OpenSpec change.")
@@ -185,6 +213,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_mutate.add_argument(
         "--config", dest="mutate_config", default=None, help="Path to mutation suite YAML."
     )
+    p_mutate.add_argument(
+        "--write-receipt",
+        default=None,
+        help="Write a compact SHA-bound JSON mutation receipt to PATH.",
+    )
 
     p_skills = subparsers.add_parser("skills", help="Manage bundled role skill pack.")
     _add_common_flags(p_skills)
@@ -192,6 +225,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync = skills_sub.add_parser("sync", help="Sync bundled SKILL.md files to target directory.")
     _add_common_flags(p_sync)
     p_sync.add_argument("--target", default=None, help="Target skills directory.")
+    p_sync.add_argument(
+        "--force",
+        action="store_true",
+        help="Rewrite all bundled skill files and manifest even when contents match.",
+    )
     p_status = skills_sub.add_parser("status", help="Inspect skill pack sync status and drift.")
     _add_common_flags(p_status)
     p_status.add_argument("--target", default=None, help="Target skills directory.")
@@ -229,6 +267,20 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             review_path=args.review,
             declared_tier=args.tier,
             runner_python=args.runner_python,
+            write_receipt=args.write_receipt,
+        )
+    if cmd == "accept":
+        return run_accept(
+            repo_root,
+            config,
+            change=args.change,
+            base=args.base,
+            head=args.head,
+            frozen=args.frozen,
+            review_path=args.review,
+            declared_tier=args.tier,
+            receipt_paths=args.receipts,
+            receipt_dir=args.receipt_dir,
         )
     if cmd == "archive-check":
         return run_archive_check(
@@ -258,11 +310,17 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             imports=args.imports,
         )
     if cmd == "mutate":
-        return run_mutate(repo_root, config, suite=args.suite, config_path=args.mutate_config)
+        return run_mutate(
+            repo_root,
+            config,
+            suite=args.suite,
+            config_path=args.mutate_config,
+            write_receipt=args.write_receipt,
+        )
     if cmd == "skills":
         target = args.target or config.skills_target
         if args.skills_action == "sync":
-            return run_skills_sync(repo_root, target=target)
+            return run_skills_sync(repo_root, target=target, force=args.force)
         return run_skills_status(repo_root, target=target)
 
     return CommandResult(

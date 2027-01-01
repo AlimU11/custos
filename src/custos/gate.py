@@ -10,9 +10,12 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 from custos._git import (
     GitError,
@@ -37,6 +40,8 @@ from custos.schemas import load_acceptance_template
 from custos.skills import inspect_skills_status
 
 _UNCHECKED_TASK_RE = re.compile(r"^\s*[-*]\s+\[\s\]", re.MULTILINE)
+_SCENARIO_HEADING_RE = re.compile(r"^####\s+Scenario:\s*(.+?)\s*$")
+_DELTA_SECTION_RE = re.compile(r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$")
 _TIER_R2_RANK = 2
 _TIER_R3_RANK = 3
 _TIER_R4_RANK = 4
@@ -905,6 +910,7 @@ def run_verify(
     review_path: str | None = None,
     declared_tier: str | None = None,
     runner_python: str | None = None,
+    write_receipt: str | None = None,
 ) -> CommandResult:
     """Execute risk-tiered verification gates (``R0``-``R4``) across ``base..head``.
 
@@ -923,13 +929,15 @@ def run_verify(
     frozen : str or None, default=None
         Optional ``PLAN`` commit SHA overriding or supplying the frozen test baseline.
     stage : str, default="local"
-        Verification stage (``"local"`` or ``"stand"``).
+        Verification stage (``"local"``, ``"stand"``, or ``"all"``).
     review_path : str or None, default=None
         Path to SHA-bound ``review.json`` required for ``R3+``.
     declared_tier : str or None, default=None
         Optional explicitly declared risk tier.
     runner_python : str or None, default=None
         Optional Python interpreter path overriding ``[tool.custos].runner_python``.
+    write_receipt : str or None, default=None
+        Optional file path where a SHA-bound JSON receipt will be written.
 
     Returns
     -------
@@ -994,6 +1002,9 @@ def run_verify(
     rank = tier_rank(effective_tier)
     errors: list[dict[str, Any]] = []
     checks: dict[str, Any] = {}
+    run_local = stage in ("local", "all")
+    run_stand = stage in ("stand", "all")
+    junit_outcomes: list[tuple[str, str, str]] | None = None
 
     if rank >= 1:
         ev_res = run_evidence(repo_root, config, base=base_sha, head=head_sha)
@@ -1001,38 +1012,39 @@ def run_verify(
         if ev_res.exit_code != EXIT_OK:
             errors.extend(ev_res.errors)
 
-        python_exe, py_err = _resolve_runner_python(repo_root, config, override=runner_python)
-        if python_exe is None:
-            return CommandResult(
-                command="verify",
-                status="error",
-                exit_code=EXIT_ERROR,
-                data={
-                    "base_sha": base_sha,
-                    "head_sha": head_sha,
-                    "effective_tier": effective_tier,
-                },
-                errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
-            )
+        if run_local:
+            python_exe, py_err = _resolve_runner_python(repo_root, config, override=runner_python)
+            if python_exe is None:
+                return CommandResult(
+                    command="verify",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={
+                        "base_sha": base_sha,
+                        "head_sha": head_sha,
+                        "effective_tier": effective_tier,
+                    },
+                    errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
+                )
 
-        tests_ok, test_output, junit_outcomes = _run_test_runner(
-            repo_root, config.runner, python_exe
-        )
-        checks["tests"] = {
-            "runner": config.runner,
-            "python": str(python_exe),
-            "passed": tests_ok,
-        }
-        if not tests_ok:
-            errors.append(
-                {
-                    "code": "tests.failed",
-                    "message": f"Test runner '{config.runner}' failed.",
-                    "details": test_output[-1000:],
-                }
+            tests_ok, test_output, junit_outcomes = _run_test_runner(
+                repo_root, config.runner, python_exe
             )
-    else:
-        junit_outcomes = None
+            local_report = {
+                "runner": config.runner,
+                "python": str(python_exe),
+                "passed": tests_ok,
+            }
+            checks["tests"] = local_report
+            checks["local"] = local_report
+            if not tests_ok:
+                errors.append(
+                    {
+                        "code": "tests.failed",
+                        "message": f"Test runner '{config.runner}' failed.",
+                        "details": test_output[-1000:],
+                    }
+                )
 
     if rank >= _TIER_R2_RANK:
         frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
@@ -1113,7 +1125,7 @@ def run_verify(
         if review_doc is not None:
             checks["review_verdict"] = review_doc.get("verdict")
 
-    if stage == "stand":
+    if run_stand:
         if not config.stand_commands:
             return CommandResult(
                 command="verify",
@@ -1129,7 +1141,7 @@ def run_verify(
                     {
                         "code": "stand.commands_unconfigured",
                         "message": (
-                            "verify --stage stand requires [tool.custos].stand_commands "
+                            f"verify --stage {stage} requires [tool.custos].stand_commands "
                             "in pyproject.toml."
                         ),
                     },
@@ -1156,8 +1168,10 @@ def run_verify(
         errors.extend(stand_errors)
 
     remaining_obligations: list[str] = []
+    if rank >= 1 and not run_local:
+        remaining_obligations.append("stage:local")
     if rank >= _TIER_R3_RANK:
-        if stage != "stand":
+        if not run_stand:
             remaining_obligations.append("stage:stand")
         remaining_obligations.append("mutate")
     if rank >= _TIER_R4_RANK:
@@ -1176,14 +1190,400 @@ def run_verify(
     }
 
     if errors:
-        return CommandResult(
+        result = CommandResult(
             command="verify",
             status="fail",
             exit_code=EXIT_FAIL,
             data=data,
             errors=tuple(errors),
         )
-    return CommandResult(command="verify", status="pass", exit_code=EXIT_OK, data=data)
+    else:
+        result = CommandResult(command="verify", status="pass", exit_code=EXIT_OK, data=data)
+
+    if write_receipt is not None:
+        receipt_path = Path(write_receipt)
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        receipt_payload = {
+            "schema_version": 1,
+            "kind": "verify",
+            "stage": stage,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "effective_tier": effective_tier,
+            "status": result.status,
+            "exit_code": result.exit_code,
+            "checks": checks,
+        }
+        receipt_path.write_text(
+            json.dumps(receipt_payload, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+    return result
+
+
+def _collect_receipt_files(
+    receipt_paths: Sequence[str],
+    receipt_dir: str | None,
+) -> list[Path]:
+    """Collect explicit receipt file paths and any ``*.json`` files in ``receipt_dir``."""
+    files = [Path(p) for p in receipt_paths]
+    if receipt_dir is not None:
+        rdir = Path(receipt_dir)
+        if rdir.is_dir():
+            files.extend(sorted(rdir.glob("*.json")))
+    return files
+
+
+def run_accept(
+    repo_root: Path,
+    config: CustosConfig,
+    *,
+    change: str | None = None,
+    base: str,
+    head: str = "HEAD",
+    frozen: str | None = None,
+    review_path: str | None = None,
+    declared_tier: str | None = None,
+    receipt_paths: Sequence[str] = (),
+    receipt_dir: str | None = None,
+) -> CommandResult:
+    """Verify all SHA-bound obligations for a change across ``base..head`` and emit final verdict.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    config : CustosConfig
+        Loaded ``custos`` configuration.
+    change : str or None, default=None
+        Optional OpenSpec change name containing ``acceptance.yaml``.
+    base : str
+        Base Git revision.
+    head : str, default="HEAD"
+        Target Git revision.
+    frozen : str or None, default=None
+        Optional ``PLAN`` commit SHA for frozen test verification.
+    review_path : str or None, default=None
+        Path to SHA-bound ``review.json`` required for ``R3+``.
+    declared_tier : str or None, default=None
+        Optional explicitly declared risk tier.
+    receipt_paths : Sequence[str], default=()
+        Explicit paths to SHA-bound JSON stage receipts.
+    receipt_dir : str or None, default=None
+        Optional directory containing ``*.json`` stage receipts.
+
+    Returns
+    -------
+    CommandResult
+        Structured acceptance verdict with ``accepted: true|false`` and exit
+        code ``0``, ``1``, or ``2``.
+    """
+    try:
+        require_clean_checkout(repo_root)
+        base_sha = resolve_rev(repo_root, base)
+        head_sha = resolve_rev(repo_root, head)
+        changed = list_changed_files(repo_root, base_sha, head_sha)
+    except GitError as exc:
+        return CommandResult(
+            command="accept",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={},
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    acceptance_doc: dict[str, Any] | None = None
+    if change is not None:
+        acc_path = repo_root / "openspec" / "changes" / change / "acceptance.yaml"
+        if acc_path.is_file():
+            try:
+                loaded = yaml.safe_load(acc_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    acceptance_doc = loaded
+            except (OSError, yaml.YAMLError) as exc:
+                return CommandResult(
+                    command="accept",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={},
+                    errors=({"code": "plan.acceptance_invalid", "message": str(exc)},),
+                )
+
+    effective_declared = declared_tier
+    if effective_declared is None and acceptance_doc is not None:
+        raw_tier = acceptance_doc.get("risk_tier")
+        if isinstance(raw_tier, str):
+            effective_declared = raw_tier
+
+    try:
+        effective_tier, floor_tier, _per_file = resolve_effective_tier(
+            changed, config, declared=effective_declared
+        )
+    except RiskDowngradeError as exc:
+        return CommandResult(
+            command="accept",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "floor_tier": exc.floor,
+                "declared_tier": exc.declared,
+                "accepted": False,
+            },
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    rank = tier_rank(effective_tier)
+    errors: list[dict[str, Any]] = []
+    checks: dict[str, Any] = {}
+
+    if rank >= _TIER_R2_RANK:
+        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+            _resolve_trusted_frozen_inventory(
+                repo_root,
+                config,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                acceptance_doc=acceptance_doc,
+                frozen_arg=frozen,
+            )
+        )
+        if is_plan_tool_error:
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "accepted": False,
+                },
+                errors=tuple(plan_errors),
+            )
+        errors.extend(plan_errors)
+        if frozen_inventory is None:
+            errors.append(
+                {
+                    "code": "plan.acceptance_missing",
+                    "message": (
+                        "R2+ acceptance requires a frozen PLAN (acceptance.yaml or --frozen SHA)."
+                    ),
+                }
+            )
+        else:
+            freeze_violations = _check_frozen_tests(repo_root, head_sha, frozen_inventory)
+            checks["frozen_tests"] = "fail" if freeze_violations or plan_errors else "pass"
+            errors.extend(freeze_violations)
+
+    if rank >= _TIER_R3_RANK:
+        review_doc, review_errors, is_tool_error = _verify_review_verdict(
+            review_path, base_sha=base_sha, head_sha=head_sha
+        )
+        checks["review"] = "pass" if not review_errors else "fail"
+        if is_tool_error:
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "accepted": False,
+                },
+                errors=tuple(review_errors),
+            )
+        errors.extend(review_errors)
+        if review_doc is not None:
+            checks["review_verdict"] = review_doc.get("verdict")
+
+    satisfied: set[str] = set()
+    for rpath in _collect_receipt_files(receipt_paths, receipt_dir):
+        if not rpath.is_file():
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"receipt": str(rpath), "accepted": False},
+                errors=(
+                    {
+                        "code": "accept.receipt_missing",
+                        "message": f"Receipt file not found: {rpath}",
+                    },
+                ),
+            )
+        try:
+            doc = json.loads(rpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"receipt": str(rpath), "accepted": False},
+                errors=({"code": "accept.receipt_invalid", "message": str(exc)},),
+            )
+        if not isinstance(doc, dict):
+            errors.append(
+                {
+                    "code": "accept.receipt_invalid",
+                    "message": f"Receipt must be a JSON object: {rpath}",
+                }
+            )
+            continue
+
+        rcpt_head = doc.get("head_sha")
+        rcpt_base = doc.get("base_sha")
+        if rcpt_head != head_sha or (rcpt_base is not None and rcpt_base != base_sha):
+            errors.append(
+                {
+                    "code": "accept.receipt_sha_mismatch",
+                    "receipt": str(rpath),
+                    "message": (
+                        f"Receipt {rpath} SHA does not match BASE..HEAD "
+                        f"({base_sha[:8]}..{head_sha[:8]})."
+                    ),
+                }
+            )
+            continue
+
+        if doc.get("status") != "pass" or doc.get("exit_code") != EXIT_OK:
+            errors.append(
+                {
+                    "code": "accept.receipt_failed",
+                    "receipt": str(rpath),
+                    "message": f"Receipt {rpath} did not pass (status={doc.get('status')!r}).",
+                }
+            )
+            continue
+
+        kind = doc.get("kind")
+        if kind == "verify":
+            rcpt_stage = doc.get("stage")
+            if rcpt_stage == "local":
+                satisfied.add("stage:local")
+            elif rcpt_stage == "stand":
+                satisfied.add("stage:stand")
+            elif rcpt_stage == "all":
+                satisfied.add("stage:local")
+                satisfied.add("stage:stand")
+        elif kind == "mutate":
+            satisfied.add("mutate")
+        elif kind == "dual_run":
+            satisfied.add("dual_run")
+
+    required_obligations: list[str] = []
+    if rank >= 1:
+        required_obligations.append("stage:local")
+    if rank >= _TIER_R3_RANK:
+        required_obligations.extend(["stage:stand", "mutate"])
+    if rank >= _TIER_R4_RANK:
+        required_obligations.append("dual_run")
+
+    missing_obligations = [ob for ob in required_obligations if ob not in satisfied]
+    errors.extend(
+        {
+            "code": "accept.missing_obligation",
+            "obligation": ob,
+            "message": (
+                f"Missing passing SHA-bound receipt for required {effective_tier} "
+                f"obligation '{ob}'."
+            ),
+        }
+        for ob in missing_obligations
+    )
+
+    accepted = not errors
+    data: dict[str, Any] = {
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "floor_tier": floor_tier,
+        "effective_tier": effective_tier,
+        "accepted": accepted,
+        "required_obligations": required_obligations,
+        "satisfied_obligations": sorted(satisfied),
+        "missing_obligations": missing_obligations,
+        "checks": checks,
+    }
+    if not accepted:
+        return CommandResult(
+            command="accept",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data=data,
+            errors=tuple(errors),
+        )
+    return CommandResult(command="accept", status="pass", exit_code=EXIT_OK, data=data)
+
+
+def _extract_delta_scenarios(spec_text: str) -> list[str]:
+    """Extract ``#### Scenario:`` names under ADDED or MODIFIED Requirements sections."""
+    active_section: str | None = None
+    scenarios: list[str] = []
+    for line in spec_text.splitlines():
+        sec_match = _DELTA_SECTION_RE.match(line.strip())
+        if sec_match is not None:
+            active_section = sec_match.group(1)
+            continue
+        if line.startswith("## "):
+            active_section = None
+            continue
+        if active_section in ("ADDED", "MODIFIED"):
+            scen_match = _SCENARIO_HEADING_RE.match(line.strip())
+            if scen_match is not None:
+                scenarios.append(scen_match.group(1))
+    return scenarios
+
+
+def _extract_all_scenarios(spec_text: str) -> set[str]:
+    """Extract all ``#### Scenario:`` names from a main OpenSpec specification."""
+    return {
+        m.group(1)
+        for line in spec_text.splitlines()
+        if (m := _SCENARIO_HEADING_RE.match(line.strip())) is not None
+    }
+
+
+def _check_archived_delta_scenarios(repo_root: Path, arch_path: Path) -> list[dict[str, Any]]:
+    """Verify every ADDED/MODIFIED delta scenario exists in ``openspec/specs/``."""
+    specs_dir = arch_path / "specs"
+    if not specs_dir.is_dir():
+        return []
+    violations: list[dict[str, Any]] = []
+    for delta_file in sorted(specs_dir.rglob("spec.md")):
+        rel_spec = delta_file.relative_to(specs_dir)
+        expected = _extract_delta_scenarios(delta_file.read_text(encoding="utf-8"))
+        if not expected:
+            continue
+        main_spec = repo_root / "openspec" / "specs" / rel_spec
+        if not main_spec.is_file():
+            violations.append(
+                {
+                    "code": "archive.scenario_lost",
+                    "capability": rel_spec.parent.as_posix(),
+                    "message": (
+                        f"Main spec missing for archived delta {rel_spec.as_posix()}: "
+                        f"lost scenarios {expected}."
+                    ),
+                }
+            )
+            continue
+        present = _extract_all_scenarios(main_spec.read_text(encoding="utf-8"))
+        violations.extend(
+            {
+                "code": "archive.scenario_lost",
+                "capability": rel_spec.parent.as_posix(),
+                "scenario": scenario,
+                "message": (
+                    f"Archived delta scenario '{scenario}' is missing from "
+                    f"openspec/specs/{rel_spec.as_posix()}."
+                ),
+            }
+            for scenario in expected
+            if scenario not in present
+        )
+    return violations
 
 
 def run_archive_check(
@@ -1301,6 +1701,8 @@ def run_archive_check(
         errors.extend(plan_errors)
         if frozen_inventory is not None:
             errors.extend(_check_frozen_tests(repo_root, head_sha, frozen_inventory))
+
+    errors.extend(_check_archived_delta_scenarios(repo_root, arch_path))
 
     data = {
         "archived": str(arch_path),

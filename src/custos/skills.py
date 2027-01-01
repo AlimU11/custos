@@ -107,21 +107,23 @@ def inspect_skills_status(repo_root: Path, *, target: str = ".agents/skills") ->
         if actual_hash != expected_hash:
             modified_skills.append(name)
 
-    version_mismatch = installed_version != __version__
+    version_drift = installed_version != __version__
     if (manifest_missing and len(missing_skills) == len(SKILL_NAMES)) or missing_skills:
         state = "missing"
     elif modified_skills:
         state = "modified"
-    elif version_mismatch:
-        state = "outdated"
+    elif version_drift:
+        state = "version_behind"
     else:
         state = "synced"
 
-    drift = state != "synced"
+    content_drift = bool(missing_skills or modified_skills)
     return {
         "target": str(target_dir),
         "status": state,
-        "drift": drift,
+        "drift": content_drift,
+        "content_drift": content_drift,
+        "version_drift": version_drift,
         "installed_version": installed_version,
         "current_version": __version__,
         "managed_skills": list(SKILL_NAMES),
@@ -130,7 +132,12 @@ def inspect_skills_status(repo_root: Path, *, target: str = ".agents/skills") ->
     }
 
 
-def run_skills_sync(repo_root: Path, *, target: str = ".agents/skills") -> CommandResult:
+def run_skills_sync(
+    repo_root: Path,
+    *,
+    target: str = ".agents/skills",
+    force: bool = False,
+) -> CommandResult:
     """Install or update bundled role skills into ``target`` without touching local skills.
 
     Parameters
@@ -139,6 +146,9 @@ def run_skills_sync(repo_root: Path, *, target: str = ".agents/skills") -> Comma
         Target repository root directory.
     target : str, default=".agents/skills"
         Relative or absolute directory where managed skills will be written.
+    force : bool, default=False
+        When ``True``, rewrite all skill files and the manifest even if skill
+        content hashes already match.
 
     Returns
     -------
@@ -151,21 +161,33 @@ def run_skills_sync(repo_root: Path, *, target: str = ".agents/skills") -> Comma
     target_dir.mkdir(parents=True, exist_ok=True)
 
     checksums: dict[str, str] = {}
+    written_skills: list[str] = []
     for name in SKILL_NAMES:
         content = load_bundled_skill(name)
+        expected_hash = _sha256_text(content)
+        checksums[name] = expected_hash
         skill_dir = target_dir / name
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
-        checksums[name] = _sha256_text(content)
+        dest = skill_dir / "SKILL.md"
+        needs_write = force or not dest.is_file() or _sha256_text(
+            dest.read_text(encoding="utf-8")
+        ) != expected_hash
+        if needs_write:
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+            written_skills.append(name)
 
-    manifest = {
-        "custos_version": __version__,
-        "skills": checksums,
-    }
-    (target_dir / MANIFEST_FILENAME).write_text(
-        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    manifest_path = target_dir / MANIFEST_FILENAME
+    manifest_missing = not manifest_path.is_file()
+    updated = bool(written_skills or manifest_missing or force)
+    if updated:
+        manifest = {
+            "custos_version": __version__,
+            "skills": checksums,
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
     return CommandResult(
         command="skills",
@@ -175,6 +197,8 @@ def run_skills_sync(repo_root: Path, *, target: str = ".agents/skills") -> Comma
             "action": "sync",
             "target": str(target_dir),
             "version": __version__,
+            "updated": updated,
+            "written_skills": written_skills,
             "synced_skills": list(SKILL_NAMES),
         },
     )

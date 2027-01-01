@@ -40,12 +40,13 @@ The distribution is published on PyPI as `custos-legis`; the CLI command (`custo
 custos doctor
 custos tier --base BASE
 custos plan <change> --base BASE [--allow-empty-reason "..."]
-custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand] [--review review.json] [--runner-python PATH]
+custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH]
+custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR]
 custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json]
 custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
-custos mutate [--suite NAME]
-custos skills sync [--target .agents/skills]
+custos mutate [--suite NAME] [--write-receipt PATH]
+custos skills sync [--target .agents/skills] [--force]
 ```
 
 ## Configuration (`pyproject.toml`)

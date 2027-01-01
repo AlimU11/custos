@@ -57,10 +57,12 @@ def test_parser_registers_all_v01_subcommands() -> None:
         ["tier", "--base", "HEAD"],
         ["plan", "my-change", "--base", "HEAD"],
         ["verify", "--base", "HEAD"],
+        ["verify", "--base", "HEAD", "--stage", "all", "--write-receipt", "v.json"],
+        ["accept", "--base", "HEAD", "--receipt", "r.json"],
         ["archive-check", "2027-01-01-my-change", "--base", "HEAD"],
         ["evidence", "--base", "HEAD"],
         ["hygiene", "--docs"],
-        ["mutate"],
+        ["mutate", "--write-receipt", "m.json"],
         ["skills", "status"],
         ["skills", "sync", "--target", ".agents/skills"],
     ]:
