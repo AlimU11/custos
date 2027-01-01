@@ -10,7 +10,15 @@ from typing import TYPE_CHECKING
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import load_config
-from custos.gate import run_archive_check, run_doctor, run_plan, run_tier, run_verify
+from custos.gate import (
+    run_accept,
+    run_archive_check,
+    run_doctor,
+    run_plan,
+    run_tier,
+    run_verify,
+)
+from custos.mutations import run_mutate
 from custos.schemas import (
     PROFILES,
     load_acceptance_template,
@@ -783,3 +791,194 @@ def test_verify_stage_stand_skips_local_tests_and_stage_all_runs_both_once(tmp_p
     assert all_res.data["remaining_obligations"] == ["mutate"]
     assert all_res.data["checks"]["local"]["passed"] is True
     assert all_res.data["checks"]["stand"][0]["passed"] is True
+
+
+def test_accept_aggregates_sha_bound_receipts_for_r3_and_r4_and_rejects_stale_or_missing(
+    tmp_path: Path,
+) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            'default_tier = "R2"',
+            'default_tier = "R2"\nstand_commands = [["{python}", "-c", "print(1)"]]',
+        ),
+        encoding="utf-8",
+    )
+    py = sys.executable.replace("\\", "/")
+    (repo / "custos.mutations.yaml").write_text(
+        f"""
+suites:
+  core:
+    - name: check-invariant
+      expected_healthy: 1
+      expected_fault: 0
+      baseline_cmd: ["{py}", "-c", "print(1)"]
+      mutated_cmd: ["{py}", "-c", "print(0)"]
+""".strip(),
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "configure stand and mutations")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_storage.py").write_text(
+        "import unittest\n\n"
+        "class TestStorage(unittest.TestCase):\n"
+        "    def test_wal(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "freeze storage test")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    cfg = load_config(repo)
+    assert (
+        run_plan(
+            repo,
+            cfg,
+            change="demo",
+            base=base,
+            head=plan_sha,
+            profile="storage",
+            declared_tier="R3",
+        ).exit_code
+        == EXIT_OK
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "commit acceptance")
+
+    (repo / "src" / "storage").mkdir(parents=True)
+    (repo / "src" / "storage" / "wal.py").write_text("WAL = True\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "implement storage")
+    head_sha = _git(repo, "rev-parse", "HEAD")
+
+    review = tmp_path / "review.json"
+    review.write_text(
+        json.dumps({"base_sha": base, "reviewed_sha": head_sha, "verdict": "pass"}),
+        encoding="utf-8",
+    )
+    local_rcpt = tmp_path / "local.json"
+    stand_rcpt = tmp_path / "stand.json"
+    mutate_rcpt = tmp_path / "mutate.json"
+
+    assert (
+        run_verify(
+            repo,
+            cfg,
+            change="demo",
+            base=base,
+            frozen=plan_sha,
+            stage="local",
+            review_path=str(review),
+            runner_python=sys.executable,
+            write_receipt=str(local_rcpt),
+        ).exit_code
+        == EXIT_OK
+    )
+    assert (
+        run_verify(
+            repo,
+            cfg,
+            change="demo",
+            base=base,
+            frozen=plan_sha,
+            stage="stand",
+            review_path=str(review),
+            runner_python=sys.executable,
+            write_receipt=str(stand_rcpt),
+        ).exit_code
+        == EXIT_OK
+    )
+    assert run_mutate(repo, cfg, suite="core", write_receipt=str(mutate_rcpt)).exit_code == EXIT_OK
+
+    # Missing mutate receipt must fail R3 acceptance.
+    missing_res = run_accept(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        frozen=plan_sha,
+        review_path=str(review),
+        receipt_paths=[str(local_rcpt), str(stand_rcpt)],
+    )
+    assert missing_res.exit_code == EXIT_FAIL
+    assert missing_res.data["accepted"] is False
+    assert "mutate" in missing_res.data["missing_obligations"]
+    assert any(err["code"] == "accept.missing_obligation" for err in missing_res.errors)
+
+    # Stale receipt SHA must be rejected.
+    stale_rcpt = tmp_path / "stale_mutate.json"
+    stale_doc = json.loads(mutate_rcpt.read_text(encoding="utf-8"))
+    stale_doc["head_sha"] = plan_sha
+    stale_rcpt.write_text(json.dumps(stale_doc), encoding="utf-8")
+    stale_res = run_accept(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        frozen=plan_sha,
+        review_path=str(review),
+        receipt_paths=[str(local_rcpt), str(stand_rcpt), str(stale_rcpt)],
+    )
+    assert stale_res.exit_code == EXIT_FAIL
+    assert stale_res.data["accepted"] is False
+    assert any(err["code"] == "accept.receipt_sha_mismatch" for err in stale_res.errors)
+
+    # All R3 receipts matching BASE..HEAD must pass.
+    r3_ok = run_accept(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        frozen=plan_sha,
+        review_path=str(review),
+        receipt_paths=[str(local_rcpt), str(stand_rcpt), str(mutate_rcpt)],
+    )
+    assert r3_ok.exit_code == EXIT_OK
+    assert r3_ok.data["accepted"] is True
+    assert r3_ok.data["missing_obligations"] == []
+
+    # R4 requires an additional dual_run receipt.
+    r4_missing = run_accept(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        frozen=plan_sha,
+        review_path=str(review),
+        declared_tier="R4",
+        receipt_paths=[str(local_rcpt), str(stand_rcpt), str(mutate_rcpt)],
+    )
+    assert r4_missing.exit_code == EXIT_FAIL
+    assert "dual_run" in r4_missing.data["missing_obligations"]
+
+    dual_rcpt = tmp_path / "dual_run.json"
+    dual_rcpt.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "kind": "dual_run",
+                "base_sha": base,
+                "head_sha": head_sha,
+                "status": "pass",
+                "exit_code": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r4_ok = run_accept(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        frozen=plan_sha,
+        review_path=str(review),
+        declared_tier="R4",
+        receipt_paths=[str(local_rcpt), str(stand_rcpt), str(mutate_rcpt), str(dual_rcpt)],
+    )
+    assert r4_ok.exit_code == EXIT_OK
+    assert r4_ok.data["accepted"] is True

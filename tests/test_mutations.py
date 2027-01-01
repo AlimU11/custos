@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -187,3 +188,33 @@ def test_mutations_enforce_strict_type_equality_and_reject_identical_vectors() -
         )
     )
     assert identical_vectors.outcome == "INVALID"
+
+
+def test_run_mutate_writes_sha_bound_receipt(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    py = sys.executable.replace("\\", "/")
+    (repo / "custos.mutations.yaml").write_text(
+        f"""
+suites:
+  core:
+    - name: check-sum
+      expected_healthy: 10
+      expected_fault: 0
+      baseline_cmd: ["{py}", "-c", "print(10)"]
+      mutated_cmd: ["{py}", "-c", "print(0)"]
+""".strip(),
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add suite")
+    head_sha = _git(repo, "rev-parse", "HEAD")
+
+    receipt_path = tmp_path / "mutate_receipt.json"
+    res = run_mutate(repo, CustosConfig(), suite="core", write_receipt=str(receipt_path))
+    assert res.exit_code == EXIT_OK
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["schema_version"] == 1
+    assert receipt["kind"] == "mutate"
+    assert receipt["head_sha"] == head_sha
+    assert receipt["status"] == "pass"
+    assert receipt["exit_code"] == EXIT_OK
