@@ -6,7 +6,15 @@ import json
 
 import pytest
 
-from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult, build_parser, format_result, main
+from custos.cli import (
+    EXIT_ERROR,
+    EXIT_FAIL,
+    EXIT_OK,
+    CommandResult,
+    build_parser,
+    format_result,
+    main,
+)
 
 
 def test_format_result_json_is_compact_and_deterministic() -> None:

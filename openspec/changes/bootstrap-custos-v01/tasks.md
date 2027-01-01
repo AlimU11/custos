@@ -1,8 +1,8 @@
 # Tasks: Bootstrap custos v0.1
 
 ## 1. Configuration and Core CLI Skeleton
-- [ ] 1.1 Implement `src/custos/config.py` to load `[tool.custos]` from `pyproject.toml`, resolve path-floor risk tiers (`R0`–`R4`), and validate configuration errors.
-- [ ] 1.2 Implement `src/custos/cli.py` with uniform JSON/text formatting and exit codes (`0`/`1`/`2`) across `doctor`, `tier`, `plan`, `verify`, `archive-check`, `evidence`, `hygiene`, `mutate`, and `skills`.
+- [x] 1.1 Implement `src/custos/config.py` to load `[tool.custos]` from `pyproject.toml`, resolve path-floor risk tiers (`R0`–`R4`), and validate configuration errors.
+- [x] 1.2 Implement `src/custos/cli.py` with uniform JSON/text formatting and exit codes (`0`/`1`/`2`) across `doctor`, `tier`, `plan`, `verify`, `archive-check`, `evidence`, `hygiene`, `mutate`, and `skills`.
 
 ## 2. AST Evidence Review and Semantic Mutation Oracle
 - [ ] 2.1 Implement `src/custos/evidence.py` for non-importing Git-object AST diffing (`pytest` and `unittest`), including assertion-body modification detection, suppressions, and test doubles.
