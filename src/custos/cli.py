@@ -137,6 +137,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_verify.add_argument("--review", default=None, help="Path to SHA-bound review.json (R3+).")
     p_verify.add_argument("--tier", default=None, help="Declared risk tier (R0-R4).")
+    p_verify.add_argument(
+        "--runner-python",
+        default=None,
+        help="Path to the project Python interpreter for test execution.",
+    )
 
     p_archive = subparsers.add_parser("archive-check", help="Verify an archived OpenSpec change.")
     _add_common_flags(p_archive)
@@ -149,6 +154,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p_evidence)
     p_evidence.add_argument("--base", required=True, help="Base Git revision.")
     p_evidence.add_argument("--head", default="HEAD", help="Target Git revision (default: HEAD).")
+    p_evidence.add_argument(
+        "--retire-review",
+        default=None,
+        help="Path to SHA-bound JSON verdict authorizing explicit test retirements.",
+    )
 
     p_hygiene = subparsers.add_parser(
         "hygiene", help="Run docstring, leak, wheel, and docs checks."
@@ -212,6 +222,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             stage=args.stage,
             review_path=args.review,
             declared_tier=args.tier,
+            runner_python=args.runner_python,
         )
     if cmd == "archive-check":
         return run_archive_check(
@@ -223,7 +234,13 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             frozen=args.frozen,
         )
     if cmd == "evidence":
-        return run_evidence(repo_root, config, base=args.base, head=args.head)
+        return run_evidence(
+            repo_root,
+            config,
+            base=args.base,
+            head=args.head,
+            retire_review_path=args.retire_review,
+        )
     if cmd == "hygiene":
         return run_hygiene(
             repo_root,

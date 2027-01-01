@@ -275,17 +275,22 @@ def test_verify_and_archive_check_reject_dirty_checkout_and_incomplete_archive(
 
 def test_verify_uses_configured_runner_python_and_errors_when_missing(tmp_path: Path) -> None:
     repo = _init_project(tmp_path, runner="unittest")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_ok.py").write_text(
+        "import unittest\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_one(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add base test")
     base = _git(repo, "rev-parse", "HEAD")
 
     (repo / "skills" / "demo").mkdir(parents=True)
     (repo / "skills" / "demo" / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
-    (repo / "tests").mkdir()
-    (repo / "tests" / "test_ok.py").write_text(
-        "import unittest\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(1, 1)\n",
-        encoding="utf-8",
-    )
     _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "add r1 skill and test")
+    _git(repo, "commit", "-m", "add r1 skill")
 
     cfg = load_config(repo)
     ok = run_verify(repo, cfg, base=base, declared_tier="R1", runner_python=sys.executable)

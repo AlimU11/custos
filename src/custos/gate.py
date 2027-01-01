@@ -459,12 +459,36 @@ def _check_frozen_tests(
     return violations
 
 
-def _run_test_runner(repo_root: Path, runner: str) -> tuple[bool, str]:
+def _resolve_runner_python(
+    repo_root: Path,
+    config: CustosConfig,
+    override: str | None = None,
+) -> tuple[Path | None, str | None]:
+    """Resolve the Python interpreter used to run target repository tests."""
+    explicit = override or config.runner_python
+    if explicit is not None:
+        candidate = Path(explicit)
+        if not candidate.is_absolute():
+            candidate = repo_root / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_file():
+            return None, f"Configured runner_python not found: {resolved}"
+        return resolved, None
+
+    for rel in (Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
+        venv_py = repo_root / rel
+        if venv_py.is_file():
+            return venv_py.resolve(), None
+
+    return Path(sys.executable).resolve(), None
+
+
+def _run_test_runner(repo_root: Path, runner: str, python_exe: Path) -> tuple[bool, str]:
     """Execute the configured test runner subprocess (``pytest`` or ``unittest``)."""
     if runner == "pytest":
-        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        cmd = [str(python_exe), "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     else:
-        cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+        cmd = [str(python_exe), "-m", "unittest", "discover", "-s", "tests"]
 
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     proc = subprocess.run(
@@ -562,6 +586,7 @@ def run_verify(
     stage: str = "local",
     review_path: str | None = None,
     declared_tier: str | None = None,
+    runner_python: str | None = None,
 ) -> CommandResult:
     """Execute risk-tiered verification gates (``R0``-``R4``) across ``base..head``.
 
@@ -585,6 +610,8 @@ def run_verify(
         Path to SHA-bound ``review.json`` required for ``R3+``.
     declared_tier : str or None, default=None
         Optional explicitly declared risk tier.
+    runner_python : str or None, default=None
+        Optional Python interpreter path overriding ``[tool.custos].runner_python``.
 
     Returns
     -------
@@ -656,8 +683,26 @@ def run_verify(
         if ev_res.exit_code != EXIT_OK:
             errors.extend(ev_res.errors)
 
-        tests_ok, test_output = _run_test_runner(repo_root, config.runner)
-        checks["tests"] = {"runner": config.runner, "passed": tests_ok}
+        python_exe, py_err = _resolve_runner_python(repo_root, config, override=runner_python)
+        if python_exe is None:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                },
+                errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
+            )
+
+        tests_ok, test_output = _run_test_runner(repo_root, config.runner, python_exe)
+        checks["tests"] = {
+            "runner": config.runner,
+            "python": str(python_exe),
+            "passed": tests_ok,
+        }
         if not tests_ok:
             errors.append(
                 {

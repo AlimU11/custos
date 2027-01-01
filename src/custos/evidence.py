@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from custos._git import (
     GitError,
@@ -16,9 +18,6 @@ from custos._git import (
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import CustosConfig, glob_match
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _SUPPRESSION_NAMES: frozenset[str] = frozenset(
     {"skip", "skipIf", "skipUnless", "xfail", "expectedFailure", "skipTest"}
@@ -208,7 +207,12 @@ def analyze_python_source(source: str) -> FileAstSummary:
     )
 
 
-def diff_file_summaries(before: FileAstSummary, after: FileAstSummary) -> dict[str, Any]:
+def diff_file_summaries(
+    before: FileAstSummary,
+    after: FileAstSummary,
+    *,
+    retired_tests: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Compare two ``FileAstSummary`` snapshots and detect evidence weakening.
 
     Parameters
@@ -217,6 +221,8 @@ def diff_file_summaries(before: FileAstSummary, after: FileAstSummary) -> dict[s
         AST summary at the base revision.
     after : FileAstSummary
         AST summary at the head revision.
+    retired_tests : frozenset[str], default=frozenset()
+        Test names explicitly authorized for retirement by a SHA-bound review.
 
     Returns
     -------
@@ -225,17 +231,26 @@ def diff_file_summaries(before: FileAstSummary, after: FileAstSummary) -> dict[s
         assertion bodies, added suppressions, added test doubles, and a
         ``weakened`` boolean flag.
     """
-    removed_tests = sorted(name for name in before.tests if name not in after.tests)
+    removed_tests = sorted(
+        name for name in before.tests if name not in after.tests and name not in retired_tests
+    )
+    retired_removed = sorted(
+        name for name in before.tests if name not in after.tests and name in retired_tests
+    )
     added_tests = sorted(name for name in after.tests if name not in before.tests)
 
     modified_assertion_bodies: list[str] = []
     added_suppressions: list[str] = []
     added_doubles: list[str] = []
     per_test_assertion_drop = 0
+    retired_assertions = 0
 
     for name in sorted(before.tests):
         if name not in after.tests:
-            per_test_assertion_drop += before.tests[name].assertions
+            if name in retired_tests:
+                retired_assertions += before.tests[name].assertions
+            else:
+                per_test_assertion_drop += before.tests[name].assertions
             continue
         prev = before.tests[name]
         curr = after.tests[name]
@@ -248,8 +263,11 @@ def diff_file_summaries(before: FileAstSummary, after: FileAstSummary) -> dict[s
         new_dbl = sorted(set(curr.doubles) - set(prev.doubles))
         added_doubles.extend(f"{name}:{item}" for item in new_dbl)
 
+    effective_before_assertions = before.total_assertions - retired_assertions
     removed_assertions = max(
-        0, before.total_assertions - after.total_assertions, per_test_assertion_drop
+        0,
+        effective_before_assertions - after.total_assertions,
+        per_test_assertion_drop,
     )
     weakened = bool(
         removed_tests
@@ -265,6 +283,7 @@ def diff_file_summaries(before: FileAstSummary, after: FileAstSummary) -> dict[s
         "before_assertions": before.total_assertions,
         "after_assertions": after.total_assertions,
         "removed_tests": removed_tests,
+        "retired_tests": retired_removed,
         "added_tests": added_tests,
         "removed_assertions": removed_assertions,
         "modified_assertion_bodies": modified_assertion_bodies,
@@ -279,12 +298,98 @@ def _is_evidence_path(path: str, config: CustosConfig) -> bool:
     return any(glob_match(path, pattern) for pattern in config.evidence_paths)
 
 
+def _load_retire_review(
+    review_path: str,
+    *,
+    base_sha: str,
+    head_sha: str,
+) -> tuple[frozenset[str], dict[str, frozenset[str]], list[dict[str, Any]], bool]:
+    """Load and validate a SHA-bound review JSON authorizing explicit test retirements."""
+    path = Path(review_path)
+    if not path.is_file():
+        return (
+            frozenset(),
+            {},
+            [{"code": "review.invalid", "message": f"Retirement review not found: {path}"}],
+            True,
+        )
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return (
+            frozenset(),
+            {},
+            [{"code": "review.invalid", "message": f"Invalid retirement review JSON: {exc}"}],
+            True,
+        )
+    if not isinstance(doc, dict):
+        return (
+            frozenset(),
+            {},
+            [{"code": "review.invalid", "message": "Retirement review JSON must be an object."}],
+            True,
+        )
+
+    errors: list[dict[str, Any]] = []
+    if doc.get("base_sha") != base_sha or doc.get("reviewed_sha") != head_sha:
+        errors.append(
+            {
+                "code": "review.sha_mismatch",
+                "message": (
+                    f"Retirement review SHAs (base={doc.get('base_sha')}, "
+                    f"reviewed={doc.get('reviewed_sha')}) do not match {base_sha}..{head_sha}."
+                ),
+            }
+        )
+    if doc.get("verdict") != "pass":
+        errors.append(
+            {
+                "code": "review.not_passed",
+                "message": (
+                    f"Retirement review verdict must be 'pass', got {doc.get('verdict')!r}."
+                ),
+            }
+        )
+    if errors:
+        return frozenset(), {}, errors, False
+
+    raw_files = doc.get("retired_files", [])
+    raw_tests = doc.get("retired_tests", {})
+    if not isinstance(raw_files, list) or not all(isinstance(x, str) for x in raw_files):
+        return (
+            frozenset(),
+            {},
+            [{"code": "review.invalid", "message": "retired_files must be a list of strings."}],
+            True,
+        )
+    if not isinstance(raw_tests, dict):
+        return (
+            frozenset(),
+            {},
+            [{"code": "review.invalid", "message": "retired_tests must be a mapping."}],
+            True,
+        )
+    retired_files = frozenset(p.replace("\\", "/") for p in raw_files)
+    retired_tests: dict[str, frozenset[str]] = {}
+    for rel_path, names in raw_tests.items():
+        if not isinstance(rel_path, str) or not isinstance(names, list):
+            return (
+                frozenset(),
+                {},
+                [{"code": "review.invalid", "message": "Invalid retired_tests entry."}],
+                True,
+            )
+        retired_tests[rel_path.replace("\\", "/")] = frozenset(str(n) for n in names)
+    return retired_files, retired_tests, [], False
+
+
 def run_evidence(
     repo_root: Path,
     config: CustosConfig,
     *,
     base: str,
     head: str = "HEAD",
+    retire_review_path: str | None = None,
 ) -> CommandResult:
     """Run non-importing AST evidence review across ``base..head``.
 
@@ -298,6 +403,8 @@ def run_evidence(
         Base Git revision.
     head : str, default="HEAD"
         Target Git revision.
+    retire_review_path : str or None, default=None
+        Optional path to a SHA-bound JSON verdict authorizing explicit test retirements.
 
     Returns
     -------
@@ -319,9 +426,26 @@ def run_evidence(
             errors=({"code": exc.code, "message": str(exc)},),
         )
 
+    retired_files: frozenset[str] = frozenset()
+    retired_tests_map: dict[str, frozenset[str]] = {}
+    if retire_review_path is not None:
+        retired_files, retired_tests_map, review_errors, is_tool_err = _load_retire_review(
+            retire_review_path, base_sha=base_sha, head_sha=head_sha
+        )
+        if review_errors:
+            return CommandResult(
+                command="evidence",
+                status="error" if is_tool_err else "fail",
+                exit_code=EXIT_ERROR if is_tool_err else EXIT_FAIL,
+                data={"base_sha": base_sha, "head_sha": head_sha},
+                errors=tuple(review_errors),
+            )
+
     new_files: dict[str, dict[str, Any]] = {}
     modified_files: dict[str, dict[str, Any]] = {}
     deleted_files: list[str] = []
+    applied_retired_files: list[str] = []
+    applied_retired_tests: dict[str, list[str]] = {}
     modified_gate_files: list[str] = []
     errors: list[dict[str, Any]] = []
 
@@ -351,16 +475,20 @@ def run_evidence(
                     "doubles": list(summary.doubles),
                 }
         elif status == "D":
-            deleted_files.append(path)
-            errors.append(
-                {
-                    "code": "evidence.file_deleted",
-                    "message": (
-                        f"Evidence file deleted between {base_sha[:8]} and {head_sha[:8]}: {path}"
-                    ),
-                    "path": path,
-                }
-            )
+            if path in retired_files:
+                applied_retired_files.append(path)
+            else:
+                deleted_files.append(path)
+                errors.append(
+                    {
+                        "code": "evidence.file_deleted",
+                        "message": (
+                            f"Evidence file deleted between {base_sha[:8]} "
+                            f"and {head_sha[:8]}: {path}"
+                        ),
+                        "path": path,
+                    }
+                )
         elif is_py:
             source_old_path = old_path or path
             try:
@@ -376,8 +504,12 @@ def run_evidence(
                     data={},
                     errors=({"code": "evidence.parse_error", "message": f"{path}: {exc}"},),
                 )
-            file_diff = diff_file_summaries(before, after)
+            file_diff = diff_file_summaries(
+                before, after, retired_tests=retired_tests_map.get(path, frozenset())
+            )
             modified_files[path] = file_diff
+            if file_diff["retired_tests"]:
+                applied_retired_tests[path] = file_diff["retired_tests"]
             if file_diff["weakened"]:
                 errors.append(
                     {
@@ -395,6 +527,10 @@ def run_evidence(
         "new": new_files,
         "modified": modified_files,
         "deleted": deleted_files,
+        "retired": {
+            "files": sorted(applied_retired_files),
+            "tests": applied_retired_tests,
+        },
         "modified_gate_files": modified_gate_files,
     }
 

@@ -274,13 +274,99 @@ def _venv_python(venv_dir: Path) -> Path:
     return venv_dir / "bin" / "python"
 
 
-def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
-    """Build a wheel and verify top-level import inside an isolated virtual environment.
+def _discover_wheel_targets(
+    repo_root: Path,
+    configured: Sequence[str] = (),
+) -> tuple[list[tuple[Path, str]], bool]:
+    """Return ``(targets, is_workspace)`` where each target is ``(pkg_dir, import_name)``."""
+    if configured:
+        targets: list[tuple[Path, str]] = []
+        seen: set[Path] = set()
+        for pattern in configured:
+            for match in sorted(repo_root.glob(pattern)):
+                if match.is_dir() and (match / "pyproject.toml").is_file():
+                    resolved = match.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        targets.append((resolved, _detect_package_import_name(resolved)))
+        if targets:
+            return targets, len(targets) > 1
+
+    root_pyproject = repo_root / "pyproject.toml"
+    if root_pyproject.is_file():
+        doc = tomllib.loads(root_pyproject.read_text(encoding="utf-8"))
+        ws_members = doc.get("tool", {}).get("uv", {}).get("workspace", {}).get("members")
+        if isinstance(ws_members, list) and ws_members:
+            targets = []
+            seen = set()
+            if isinstance(doc.get("project"), dict):
+                resolved_root = repo_root.resolve()
+                seen.add(resolved_root)
+                targets.append((resolved_root, _detect_package_import_name(resolved_root)))
+            for pattern in ws_members:
+                if not isinstance(pattern, str):
+                    continue
+                for match in sorted(repo_root.glob(pattern)):
+                    if match.is_dir() and (match / "pyproject.toml").is_file():
+                        resolved = match.resolve()
+                        if resolved not in seen:
+                            seen.add(resolved)
+                            targets.append((resolved, _detect_package_import_name(resolved)))
+            if targets:
+                return targets, True
+
+    resolved_root = repo_root.resolve()
+    return [(resolved_root, _detect_package_import_name(resolved_root))], False
+
+
+def _uv_build_wheels(
+    uv_bin: str,
+    cwd: Path,
+    dist_dir: Path,
+    *,
+    all_packages: bool,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``uv build --wheel`` with offline-first fallback."""
+    base_cmd = [uv_bin, "build", "--wheel"]
+    if all_packages:
+        base_cmd.append("--all-packages")
+    offline_cmd = [*base_cmd, "--offline", "--out-dir", str(dist_dir)]
+    proc = subprocess.run(
+        offline_cmd,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode == 0:
+        return proc
+    online_cmd = [*base_cmd, "--out-dir", str(dist_dir)]
+    return subprocess.run(
+        online_cmd,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def check_wheel_import(
+    repo_root: Path,
+    *,
+    wheel_packages: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], bool]:
+    """Build wheel(s) and verify top-level imports inside an isolated virtual environment.
 
     Parameters
     ----------
     repo_root : Path
         Target repository root directory containing ``pyproject.toml``.
+    wheel_packages : Sequence[str], default=()
+        Optional package directory globs to build and verify together.
 
     Returns
     -------
@@ -299,41 +385,42 @@ def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
             True,
         )
 
-    pkg_name = _detect_package_import_name(repo_root)
+    targets, is_workspace = _discover_wheel_targets(repo_root, wheel_packages)
     with tempfile.TemporaryDirectory(prefix="custos-wheel-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         dist_dir = tmp_path / "dist"
         venv_dir = tmp_path / "venv"
 
-        build = subprocess.run(
-            [uv_bin, "build", "--wheel", "--offline", "--out-dir", str(dist_dir)],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if build.returncode != 0:
-            build = subprocess.run(
-                [uv_bin, "build", "--wheel", "--out-dir", str(dist_dir)],
-                cwd=repo_root,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-        if build.returncode != 0:
-            return (
-                [
-                    {
-                        "code": "hygiene.wheel_build_failed",
-                        "message": f"Wheel build failed: {(build.stderr or build.stdout).strip()}",
-                    }
-                ],
-                False,
-            )
+        if is_workspace and not wheel_packages:
+            build = _uv_build_wheels(uv_bin, repo_root, dist_dir, all_packages=True)
+            if build.returncode != 0:
+                return (
+                    [
+                        {
+                            "code": "hygiene.wheel_build_failed",
+                            "message": (
+                                f"Wheel build failed: {(build.stderr or build.stdout).strip()}"
+                            ),
+                        }
+                    ],
+                    False,
+                )
+        else:
+            for pkg_dir, _pkg_name in targets:
+                build = _uv_build_wheels(uv_bin, pkg_dir, dist_dir, all_packages=False)
+                if build.returncode != 0:
+                    return (
+                        [
+                            {
+                                "code": "hygiene.wheel_build_failed",
+                                "message": (
+                                    f"Wheel build failed for {pkg_dir}: "
+                                    f"{(build.stderr or build.stdout).strip()}"
+                                ),
+                            }
+                        ],
+                        False,
+                    )
 
         wheels = sorted(dist_dir.glob("*.whl"))
         if not wheels:
@@ -368,8 +455,19 @@ def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
             )
 
         vpy = _venv_python(venv_dir)
+        wheel_args = [str(w) for w in wheels]
         install = subprocess.run(
-            [uv_bin, "pip", "install", "--offline", "--python", str(vpy), str(wheels[0])],
+            [
+                uv_bin,
+                "pip",
+                "install",
+                "--offline",
+                "--find-links",
+                str(dist_dir),
+                "--python",
+                str(vpy),
+                *wheel_args,
+            ],
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -379,7 +477,16 @@ def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
         )
         if install.returncode != 0:
             install = subprocess.run(
-                [uv_bin, "pip", "install", "--python", str(vpy), str(wheels[0])],
+                [
+                    uv_bin,
+                    "pip",
+                    "install",
+                    "--find-links",
+                    str(dist_dir),
+                    "--python",
+                    str(vpy),
+                    *wheel_args,
+                ],
                 cwd=tmp_path,
                 capture_output=True,
                 text=True,
@@ -400,28 +507,30 @@ def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
                 False,
             )
 
-        imp = subprocess.run(
-            [str(vpy), "-I", "-c", f"import {pkg_name}"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if imp.returncode != 0:
-            return (
-                [
+        violations: list[dict[str, Any]] = []
+        for _pkg_dir, pkg_name in targets:
+            imp = subprocess.run(
+                [str(vpy), "-I", "-c", f"import {pkg_name}"],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if imp.returncode != 0:
+                violations.append(
                     {
                         "code": "hygiene.wheel_import_failed",
+                        "package": pkg_name,
                         "message": (
                             f"Importing '{pkg_name}' from isolated wheel failed: "
                             f"{(imp.stderr or imp.stdout).strip()}"
                         ),
                     }
-                ],
-                False,
-            )
+                )
+        if violations:
+            return violations, False
 
     return [], False
 
@@ -590,7 +699,9 @@ def run_hygiene(
         errors.extend(leak_errors)
 
     if run_wheel:
-        wheel_errors, wheel_tool_err = check_wheel_import(repo_root)
+        wheel_errors, wheel_tool_err = check_wheel_import(
+            repo_root, wheel_packages=config.hygiene.wheel_packages
+        )
         checks["wheel"] = "pass" if not wheel_errors else "fail"
         errors.extend(wheel_errors)
         has_tool_error = has_tool_error or wheel_tool_err

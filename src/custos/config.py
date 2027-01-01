@@ -94,6 +94,8 @@ class HygieneConfig:
         Regular expressions disallowed in tracked repository files.
     wheel_import_check : bool
         Whether to verify isolated wheel installation and import.
+    wheel_packages : tuple[str, ...]
+        Optional relative package directories or workspace members for wheel checks.
     docs_examples : tuple[str, ...]
         Markdown documentation files whose Python code blocks are executed.
     import_boundaries : bool
@@ -104,6 +106,7 @@ class HygieneConfig:
     source_paths: tuple[str, ...] = ("src",)
     forbid_regex: tuple[str, ...] = ()
     wheel_import_check: bool = False
+    wheel_packages: tuple[str, ...] = ()
     docs_examples: tuple[str, ...] = ()
     import_boundaries: bool = False
 
@@ -116,6 +119,8 @@ class CustosConfig:
     ----------
     runner : str
         Test runner adapter name (``"pytest"`` or ``"unittest"``).
+    runner_python : str or None
+        Optional explicit Python interpreter path used by ``custos verify``.
     openspec : bool
         Whether OpenSpec workflow integration is enabled.
     default_tier : str
@@ -131,6 +136,7 @@ class CustosConfig:
     """
 
     runner: str = "pytest"
+    runner_python: str | None = None
     openspec: bool = True
     default_tier: str = "R2"
     risk_floor: tuple[tuple[str, str], ...] = ()
@@ -316,6 +322,13 @@ def load_config(repo_root: Path) -> CustosConfig:
             f"Invalid [tool.custos].runner {runner!r}; expected one of {sorted(_VALID_RUNNERS)}."
         )
 
+    runner_python_raw = custos_raw.get("runner_python")
+    if runner_python_raw is not None and (
+        not isinstance(runner_python_raw, str) or not runner_python_raw.strip()
+    ):
+        raise ConfigError("[tool.custos].runner_python must be a non-empty string.")
+    runner_python: str | None = runner_python_raw
+
     openspec = _as_bool(custos_raw.get("openspec"), field_name="openspec", default=True)
 
     default_tier = custos_raw.get("default_tier", "R2")
@@ -377,6 +390,11 @@ def load_config(repo_root: Path) -> CustosConfig:
         field_name="hygiene.wheel_import_check",
         default=False,
     )
+    wheel_packages = _as_str_tuple(
+        raw_hygiene.get("wheel_packages"),
+        field_name="hygiene.wheel_packages",
+        default=(),
+    )
     docs_examples = _as_str_tuple(
         raw_hygiene.get("docs_examples"),
         field_name="hygiene.docs_examples",
@@ -393,12 +411,14 @@ def load_config(repo_root: Path) -> CustosConfig:
         source_paths=source_paths,
         forbid_regex=forbid_regex,
         wheel_import_check=wheel_import_check,
+        wheel_packages=wheel_packages,
         docs_examples=docs_examples,
         import_boundaries=import_boundaries,
     )
 
     return CustosConfig(
         runner=runner,
+        runner_python=runner_python,
         openspec=openspec,
         default_tier=default_tier,
         risk_floor=tuple(risk_floor_items),

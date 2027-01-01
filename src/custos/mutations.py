@@ -101,6 +101,26 @@ def _matches_expected_exception(expected: Any, exc: BaseException) -> bool:
     return not (isinstance(match_text, str) and match_text not in str(exc))
 
 
+def _strict_equal(left: Any, right: Any) -> bool:
+    """Compare two values with strict recursive type equality (e.g. ``True != 1``)."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if len(left) != len(right):
+            return False
+        right_typed = {(type(k), k): v for k, v in right.items()}
+        for k, v in left.items():
+            typed_key = (type(k), k)
+            if typed_key not in right_typed or not _strict_equal(v, right_typed[typed_key]):
+                return False
+        return True
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(
+            _strict_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
+
+
 def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
     """Evaluate a single semantic mutation case into one of four strict states.
 
@@ -115,6 +135,13 @@ def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
         Classification result with outcome ``KILLED``, ``SURVIVED``,
         ``INVALID``, or ``INCONCLUSIVE``.
     """
+    if _strict_equal(case.expected_healthy, case.expected_fault):
+        return MutationCaseResult(
+            name=case.name,
+            outcome="INVALID",
+            reason="expected_healthy and expected_fault must differ.",
+        )
+
     try:
         baseline_actual = case.baseline_fn()
     except Exception as exc:  # noqa: BLE001
@@ -125,7 +152,7 @@ def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
             baseline_actual={"exception": type(exc).__name__, "message": str(exc)},
         )
 
-    if baseline_actual != case.expected_healthy:
+    if not _strict_equal(baseline_actual, case.expected_healthy):
         return MutationCaseResult(
             name=case.name,
             outcome="INVALID",
@@ -153,7 +180,7 @@ def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
             mutated_actual=exc_payload,
         )
 
-    if mutated_actual == case.expected_fault:
+    if _strict_equal(mutated_actual, case.expected_fault):
         return MutationCaseResult(
             name=case.name,
             outcome="KILLED",
@@ -162,7 +189,7 @@ def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
             mutated_actual=mutated_actual,
         )
 
-    if mutated_actual == baseline_actual:
+    if _strict_equal(mutated_actual, baseline_actual):
         return MutationCaseResult(
             name=case.name,
             outcome="SURVIVED",
