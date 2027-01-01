@@ -306,3 +306,94 @@ def test_verify_uses_configured_runner_python_and_errors_when_missing(tmp_path: 
     )
     assert missing.exit_code == EXIT_ERROR
     assert missing.errors[0]["code"] == "tests.runner_python_missing"
+
+
+def test_verify_stand_stage_runs_configured_stand_commands(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_ok.py").write_text(
+        "import unittest\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_one(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add base test")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "skills" / "demo").mkdir(parents=True)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add r1 skill")
+
+    # Unconfigured stand_commands fails with exit code 2.
+    cfg_empty = load_config(repo)
+    unconfigured = run_verify(
+        repo,
+        cfg_empty,
+        base=base,
+        stage="stand",
+        declared_tier="R1",
+        runner_python=sys.executable,
+    )
+    assert unconfigured.exit_code == EXIT_ERROR
+    assert unconfigured.errors[0]["code"] == "stand.commands_unconfigured"
+
+    # Passing stand command with {python} placeholder succeeds.
+    pyproject = repo / "pyproject.toml"
+    base_toml = pyproject.read_text(encoding="utf-8")
+    pyproject.write_text(
+        base_toml.replace(
+            'default_tier = "R2"',
+            'default_tier = "R2"\nstand_commands = [["{python}", "-c", "print(42)"]]',
+        ),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "pyproject.toml")
+    _git(repo, "commit", "-m", "configure passing stand command")
+    base_for_stand = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# Skill v2\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "update skill")
+
+    cfg_ok = load_config(repo)
+    ok_res = run_verify(
+        repo,
+        cfg_ok,
+        base=base_for_stand,
+        stage="stand",
+        declared_tier="R1",
+        runner_python=sys.executable,
+    )
+    assert ok_res.exit_code == EXIT_OK
+    assert ok_res.data["checks"]["stand"][0]["passed"] is True
+
+    # Failing stand command fails with exit code 1 and stand.command_failed.
+    pyproject.write_text(
+        base_toml.replace(
+            'default_tier = "R2"',
+            'default_tier = "R2"\nstand_commands = [["{python}", "-c", "import sys; sys.exit(3)"]]',
+        ),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "pyproject.toml")
+    _git(repo, "commit", "-m", "configure failing stand command")
+    base_for_fail = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# Skill v3\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "update skill again")
+
+    cfg_fail = load_config(repo)
+    fail_res = run_verify(
+        repo,
+        cfg_fail,
+        base=base_for_fail,
+        stage="stand",
+        declared_tier="R1",
+        runner_python=sys.executable,
+    )
+    assert fail_res.exit_code == EXIT_FAIL
+    assert any(err["code"] == "stand.command_failed" for err in fail_res.errors)

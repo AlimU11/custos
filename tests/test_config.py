@@ -77,6 +77,7 @@ def test_load_config_parses_runner_python_and_wheel_packages(tmp_path: Path) -> 
 [tool.custos]
 runner = "pytest"
 runner_python = ".venv/bin/python"
+stand_commands = [["{python}", "-m", "pytest", "-m", "stand"]]
 
 [tool.custos.hygiene]
 wheel_import_check = true
@@ -86,7 +87,17 @@ wheel_packages = ["packages/alpha", "packages/beta"]
     )
     cfg = load_config(tmp_path)
     assert cfg.runner_python == ".venv/bin/python"
+    assert cfg.stand_commands == (("{python}", "-m", "pytest", "-m", "stand"),)
     assert cfg.hygiene.wheel_packages == ("packages/alpha", "packages/beta")
+
+
+def test_load_config_rejects_invalid_stand_commands(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.custos]\nstand_commands = ["not-a-list-of-argv"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
 
 
 @pytest.mark.parametrize(
