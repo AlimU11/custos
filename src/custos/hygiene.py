@@ -19,7 +19,7 @@ from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from custos.config import CustosConfig
+    from custos.config import CustosConfig, ExampleHandlerConfig
 
 _PARAMS_SECTION_RE = re.compile(r"(?m)^\s*Parameters\s*\r?\n\s*-{3,}\s*$")
 _ATTRS_SECTION_RE = re.compile(r"(?m)^\s*Attributes\s*\r?\n\s*-{3,}\s*$")
@@ -535,18 +535,51 @@ def check_wheel_import(
     return [], False
 
 
+_FENCE_BLOCK_RE = re.compile(
+    r"```([A-Za-z0-9_+-]+)([^\n]*)\n(.*?)```",
+    re.DOTALL,
+)
+_CUSTOS_MODE_RE = re.compile(r"\bcustos:mode=([A-Za-z0-9_-]+)\b")
+
+
+def _resolve_example_python(repo_root: Path, config: CustosConfig) -> str:
+    """Resolve the Python executable substituted for ``{python}`` in example handlers."""
+    if config.runner_python is not None:
+        candidate = Path(config.runner_python)
+        if not candidate.is_absolute():
+            candidate = repo_root / candidate
+        return os.path.abspath(candidate)  # noqa: PTH100
+    for rel in (Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
+        venv_py = repo_root / rel
+        if venv_py.is_file():
+            return os.path.abspath(venv_py)  # noqa: PTH100
+    return os.path.abspath(sys.executable)  # noqa: PTH100
+
+
 def check_docs_examples(
     repo_root: Path,
     doc_files: Sequence[str],
+    *,
+    example_handlers: Sequence[ExampleHandlerConfig] = (),
+    python_exe: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute fenced ``python`` code blocks from configured Markdown documents.
+    """Verify fenced code blocks from configured Markdown documents.
+
+    Executes built-in ``python`` blocks by default (unless overridden by a
+    configured ``language = "python"`` handler) and dispatches other configured
+    languages to pluggable subprocess handlers supporting ``custos:mode=<mode>``.
 
     Parameters
     ----------
     repo_root : Path
         Target repository root directory.
     doc_files : Sequence[str]
-        Relative paths to Markdown files to scan for ``python`` code blocks.
+        Relative paths to Markdown files to scan for fenced code blocks.
+    example_handlers : Sequence[ExampleHandlerConfig], default=()
+        Optional pluggable handlers configured under
+        ``[[tool.custos.hygiene.example_handlers]]``.
+    python_exe : str or None, default=None
+        Optional Python executable substituted for ``{python}`` in handler commands.
 
     Returns
     -------
@@ -555,6 +588,8 @@ def check_docs_examples(
     """
     violations: list[dict[str, Any]] = []
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    handlers_by_lang = {h.language.lower(): h for h in example_handlers}
+    py_bin = python_exe or sys.executable
 
     for rel_doc in doc_files:
         doc_path = repo_root / rel_doc
@@ -569,30 +604,114 @@ def check_docs_examples(
             continue
 
         content = doc_path.read_text(encoding="utf-8")
-        for idx, code in enumerate(_PY_FENCE_RE.findall(content), start=1):
-            proc = subprocess.run(
-                [sys.executable, "-c", code],
-                cwd=repo_root,
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-            if proc.returncode != 0:
+        per_lang_counts: dict[str, int] = {}
+        for match in _FENCE_BLOCK_RE.finditer(content):
+            lang = match.group(1).strip().lower()
+            info = match.group(2) or ""
+            body = match.group(3)
+
+            handler = handlers_by_lang.get(lang)
+            if handler is None:
+                if lang != "python":
+                    continue
+                per_lang_counts[lang] = per_lang_counts.get(lang, 0) + 1
+                idx = per_lang_counts[lang]
+                proc = subprocess.run(
+                    [py_bin, "-c", body],
+                    cwd=repo_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    violations.append(
+                        {
+                            "code": "hygiene.docs_example_failed",
+                            "path": rel_doc,
+                            "language": "python",
+                            "block_index": idx,
+                            "message": (
+                                f"Python example #{idx} in {rel_doc} failed: "
+                                f"{(proc.stderr or proc.stdout).strip()}"
+                            ),
+                        }
+                    )
+                continue
+
+            per_lang_counts[lang] = per_lang_counts.get(lang, 0) + 1
+            idx = per_lang_counts[lang]
+            mode_match = _CUSTOS_MODE_RE.search(info)
+            mode = mode_match.group(1) if mode_match is not None else handler.default_mode
+            if mode == "fragment" and "fragment" not in handler.modes:
+                continue
+            if mode not in handler.modes:
                 violations.append(
                     {
-                        "code": "hygiene.docs_example_failed",
+                        "code": "hygiene.docs_example_invalid_mode",
                         "path": rel_doc,
+                        "language": lang,
+                        "mode": mode,
                         "block_index": idx,
                         "message": (
-                            f"Python example #{idx} in {rel_doc} failed: "
-                            f"{(proc.stderr or proc.stdout).strip()}"
+                            f"Unsupported mode {mode!r} for {lang} example #{idx} in {rel_doc}; "
+                            f"allowed: {list(handler.modes)}."
                         ),
                     }
                 )
+                continue
+
+            with tempfile.TemporaryDirectory(prefix="custos-example-") as tmp_dir:
+                ext = f".{lang}" if lang.isalnum() else ".txt"
+                ex_file = Path(tmp_dir) / f"example_{idx}{ext}"
+                ex_file.write_text(body, encoding="utf-8")
+                subst = {
+                    "{python}": py_bin,
+                    "{mode}": mode,
+                    "{example}": str(ex_file),
+                    "{source_file}": rel_doc,
+                    "{block_index}": str(idx),
+                }
+                cmd = [
+                    part
+                    if not any(tok in part for tok in subst)
+                    else _expand_tokens(part, subst)
+                    for part in handler.command
+                ]
+                proc = subprocess.run(
+                    cmd,
+                    cwd=repo_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    violations.append(
+                        {
+                            "code": "hygiene.docs_example_failed",
+                            "path": rel_doc,
+                            "language": lang,
+                            "mode": mode,
+                            "block_index": idx,
+                            "message": (
+                                f"{lang} example #{idx} (mode={mode}) in {rel_doc} failed: "
+                                f"{(proc.stderr or proc.stdout).strip()}"
+                            ),
+                        }
+                    )
     return violations
+
+
+def _expand_tokens(template: str, subst: dict[str, str]) -> str:
+    rendered = template
+    for token, value in subst.items():
+        rendered = rendered.replace(token, value)
+    return rendered
 
 
 def check_import_boundaries(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
@@ -707,7 +826,12 @@ def run_hygiene(
         has_tool_error = has_tool_error or wheel_tool_err
 
     if run_examples:
-        ex_errors = check_docs_examples(repo_root, config.hygiene.docs_examples)
+        ex_errors = check_docs_examples(
+            repo_root,
+            config.hygiene.docs_examples,
+            example_handlers=config.hygiene.example_handlers,
+            python_exe=_resolve_example_python(repo_root, config),
+        )
         checks["examples"] = "pass" if not ex_errors else "fail"
         errors.extend(ex_errors)
 

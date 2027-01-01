@@ -139,8 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument(
         "--profile",
         default="pure",
-        choices=("pure", "io", "storage", "optimizer", "cli"),
-        help="Acceptance profile template.",
+        help="Built-in or project-local acceptance profile name.",
     )
     p_plan.add_argument("--tier", default=None, help="Declared risk tier (R0-R4).")
     p_plan.add_argument(

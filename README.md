@@ -57,6 +57,7 @@ custos skills sync [--target .agents/skills] [--force]
 runner = "pytest" # or "unittest"
 runner_python = ".venv/bin/python" # optional; auto-detects project .venv when omitted
 openspec = true
+profiles_dir = ".custos/profiles" # optional; consumer-defined profiles extending built-ins
 stand_commands = [
   ["{python}", "-m", "pytest", "-m", "integration"],
 ]
@@ -71,6 +72,13 @@ docstrings = "numpy"
 wheel_import_check = true
 # wheel_packages = ["packages/pkg-a", "packages/pkg-b"] # optional; auto-discovers uv workspace members
 docs_examples = ["README.md"]
+
+# Optional pluggable handlers for non-Python Markdown fenced blocks (supports custos:mode=...)
+# [[tool.custos.hygiene.example_handlers]]
+# language = "yaml"
+# command = ["{python}", "-m", "tools.verify_example", "--mode", "{mode}", "{example}"]
+# modes = ["validate", "compile", "execute", "expect_error"]
+# default_mode = "validate"
 ```
 
 ## Quick Python example

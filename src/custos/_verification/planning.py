@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from custos._adapters.pytest import collect_pytest_nodeids
+from custos._contracts.profiles import ProfileError, load_profile
 from custos._contracts.traceability import validate_traceability
 from custos._git import (
     GitError,
@@ -29,7 +30,6 @@ from custos.config import (
     tier_rank,
 )
 from custos.evidence import analyze_python_source
-from custos.schemas import load_acceptance_template
 
 _TIER_R2_RANK = 2
 
@@ -458,14 +458,14 @@ def run_plan(
         )
 
     try:
-        template = load_acceptance_template(profile)
-    except ValueError as exc:
+        template = load_profile(repo_root, profile, profiles_dir=config.profiles_dir)
+    except ProfileError as exc:
         return CommandResult(
             command="plan",
-            status="error",
-            exit_code=EXIT_ERROR,
+            status="fail" if exc.is_policy_failure else "error",
+            exit_code=EXIT_FAIL if exc.is_policy_failure else EXIT_ERROR,
             data={"profile": profile},
-            errors=({"code": "plan.invalid_profile", "message": str(exc)},),
+            errors=({"code": exc.code, "message": str(exc)},),
         )
 
     effective_declared = declared_tier or str(template.get("default_tier", "R2"))
@@ -589,6 +589,8 @@ def run_plan(
         "plan_sha": plan_sha,
         "checks": template.get("checks", []),
     }
+    if template.get("obligations"):
+        acceptance_doc["obligations"] = template["obligations"]
     if "dimensions" in existing_doc:
         acceptance_doc["dimensions"] = existing_doc["dimensions"]
     if "requirements" in existing_doc:
