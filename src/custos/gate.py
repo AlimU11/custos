@@ -923,7 +923,7 @@ def run_verify(
     frozen : str or None, default=None
         Optional ``PLAN`` commit SHA overriding or supplying the frozen test baseline.
     stage : str, default="local"
-        Verification stage (``"local"`` or ``"stand"``).
+        Verification stage (``"local"``, ``"stand"``, or ``"all"``).
     review_path : str or None, default=None
         Path to SHA-bound ``review.json`` required for ``R3+``.
     declared_tier : str or None, default=None
@@ -994,6 +994,9 @@ def run_verify(
     rank = tier_rank(effective_tier)
     errors: list[dict[str, Any]] = []
     checks: dict[str, Any] = {}
+    run_local = stage in ("local", "all")
+    run_stand = stage in ("stand", "all")
+    junit_outcomes: list[tuple[str, str, str]] | None = None
 
     if rank >= 1:
         ev_res = run_evidence(repo_root, config, base=base_sha, head=head_sha)
@@ -1001,38 +1004,39 @@ def run_verify(
         if ev_res.exit_code != EXIT_OK:
             errors.extend(ev_res.errors)
 
-        python_exe, py_err = _resolve_runner_python(repo_root, config, override=runner_python)
-        if python_exe is None:
-            return CommandResult(
-                command="verify",
-                status="error",
-                exit_code=EXIT_ERROR,
-                data={
-                    "base_sha": base_sha,
-                    "head_sha": head_sha,
-                    "effective_tier": effective_tier,
-                },
-                errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
-            )
+        if run_local:
+            python_exe, py_err = _resolve_runner_python(repo_root, config, override=runner_python)
+            if python_exe is None:
+                return CommandResult(
+                    command="verify",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={
+                        "base_sha": base_sha,
+                        "head_sha": head_sha,
+                        "effective_tier": effective_tier,
+                    },
+                    errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
+                )
 
-        tests_ok, test_output, junit_outcomes = _run_test_runner(
-            repo_root, config.runner, python_exe
-        )
-        checks["tests"] = {
-            "runner": config.runner,
-            "python": str(python_exe),
-            "passed": tests_ok,
-        }
-        if not tests_ok:
-            errors.append(
-                {
-                    "code": "tests.failed",
-                    "message": f"Test runner '{config.runner}' failed.",
-                    "details": test_output[-1000:],
-                }
+            tests_ok, test_output, junit_outcomes = _run_test_runner(
+                repo_root, config.runner, python_exe
             )
-    else:
-        junit_outcomes = None
+            local_report = {
+                "runner": config.runner,
+                "python": str(python_exe),
+                "passed": tests_ok,
+            }
+            checks["tests"] = local_report
+            checks["local"] = local_report
+            if not tests_ok:
+                errors.append(
+                    {
+                        "code": "tests.failed",
+                        "message": f"Test runner '{config.runner}' failed.",
+                        "details": test_output[-1000:],
+                    }
+                )
 
     if rank >= _TIER_R2_RANK:
         frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
@@ -1113,7 +1117,7 @@ def run_verify(
         if review_doc is not None:
             checks["review_verdict"] = review_doc.get("verdict")
 
-    if stage == "stand":
+    if run_stand:
         if not config.stand_commands:
             return CommandResult(
                 command="verify",
@@ -1129,7 +1133,7 @@ def run_verify(
                     {
                         "code": "stand.commands_unconfigured",
                         "message": (
-                            "verify --stage stand requires [tool.custos].stand_commands "
+                            f"verify --stage {stage} requires [tool.custos].stand_commands "
                             "in pyproject.toml."
                         ),
                     },
@@ -1156,8 +1160,10 @@ def run_verify(
         errors.extend(stand_errors)
 
     remaining_obligations: list[str] = []
+    if rank >= 1 and not run_local:
+        remaining_obligations.append("stage:local")
     if rank >= _TIER_R3_RANK:
-        if stage != "stand":
+        if not run_stand:
             remaining_obligations.append("stage:stand")
         remaining_obligations.append("mutate")
     if rank >= _TIER_R4_RANK:

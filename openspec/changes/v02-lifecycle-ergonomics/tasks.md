@@ -2,8 +2,8 @@
 
 ## 1. Non-Duplicating Verification Stages (`local` | `stand` | `all`)
 
-- [ ] 1.1 Freeze independent tests in `tests/test_gate.py` covering `--stage stand` (does not execute local test runner), `--stage all` (runs shared checks once, executes both local tests and `stand_commands`, reports separate `checks.local` and `checks.stand`, and clears `stage:stand` from `remaining_obligations`), and CLI `--stage all` parsing in `tests/test_cli.py`; verify tests fail before implementation.
-- [ ] 1.2 Implement `--stage all` and non-duplicating `--stage stand` in `src/custos/gate.py` and `src/custos/cli.py`, update `README.md`, and verify `pytest tests/test_gate.py tests/test_cli.py` passes.
+- [x] 1.1 Freeze independent tests in `tests/test_gate.py` covering `--stage stand` (does not execute local test runner), `--stage all` (runs shared checks once, executes both local tests and `stand_commands`, reports separate `checks.local` and `checks.stand`, and clears `stage:stand` from `remaining_obligations`), and CLI `--stage all` parsing in `tests/test_cli.py`; verify tests fail before implementation.
+- [x] 1.2 Implement `--stage all` and non-duplicating `--stage stand` in `src/custos/gate.py` and `src/custos/cli.py`, update `README.md`, and verify `pytest tests/test_gate.py tests/test_cli.py` passes.
 
 ## 2. Skill Content Drift vs. Version Drift
 

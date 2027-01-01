@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument(
         "--stage",
         default="local",
-        choices=("local", "stand"),
+        choices=("local", "stand", "all"),
         help="Verification stage (default: local).",
     )
     p_verify.add_argument("--review", default=None, help="Path to SHA-bound review.json (R3+).")

@@ -40,7 +40,7 @@ The distribution is published on PyPI as `custos-legis`; the CLI command (`custo
 custos doctor
 custos tier --base BASE
 custos plan <change> --base BASE [--allow-empty-reason "..."]
-custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand] [--review review.json] [--runner-python PATH]
+custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json]
 custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
