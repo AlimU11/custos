@@ -97,7 +97,9 @@ def run_doctor(
             errors.append(
                 {
                     "code": "openspec.missing",
-                    "message": f"OpenSpec is enabled but no openspec/ directory exists in {git_root}.",
+                    "message": (
+                        f"OpenSpec is enabled but no openspec/ directory exists in {git_root}."
+                    ),
                 }
             )
         elif not _is_within(nearest, git_root):
@@ -106,7 +108,8 @@ def run_doctor(
                 {
                     "code": "openspec.parent_root_rejected",
                     "message": (
-                        f"Resolved OpenSpec root {nearest} lies outside active Git checkout {git_root}."
+                        f"Resolved OpenSpec root {nearest} lies outside active "
+                        f"Git checkout {git_root}."
                     ),
                 }
             )
@@ -236,7 +239,7 @@ def _collect_frozen_inventory(
     base_sha: str,
     plan_sha: str,
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Build an AST inventory of ``test_*`` functions added or modified in ``base_sha..plan_sha``."""
+    """Build an AST inventory of ``test_*`` functions changed in ``base_sha..plan_sha``."""
     inventory: dict[str, dict[str, dict[str, Any]]] = {}
     for status, path, _old in list_changed_status(repo_root, base_sha, plan_sha):
         if status == "D" or not path.endswith(".py"):
@@ -335,7 +338,9 @@ def run_plan(
 
     effective_declared = declared_tier or str(template.get("default_tier", "R2"))
     try:
-        effective, floor, _per_file = resolve_effective_tier(changed, config, declared=effective_declared)
+        effective, floor, _per_file = resolve_effective_tier(
+            changed, config, declared=effective_declared
+        )
     except RiskDowngradeError as exc:
         return CommandResult(
             command="plan",
@@ -405,7 +410,10 @@ def _check_frozen_tests(
             violations.append(
                 {
                     "code": "plan.frozen_test_modified",
-                    "message": f"Frozen test file missing or unreadable at {head_sha[:8]}: {rel_path} ({exc})",
+                    "message": (
+                        f"Frozen test file missing or unreadable at {head_sha[:8]}: "
+                        f"{rel_path} ({exc})"
+                    ),
                     "path": rel_path,
                 }
             )
@@ -427,7 +435,9 @@ def _check_frozen_tests(
                 violations.append(
                     {
                         "code": "plan.frozen_test_modified",
-                        "message": f"Frozen test '{test_name}' in {rel_path} was modified after PLAN.",
+                        "message": (
+                            f"Frozen test '{test_name}' in {rel_path} was modified after PLAN."
+                        ),
                         "path": rel_path,
                         "test": test_name,
                     }
@@ -440,7 +450,8 @@ def _check_frozen_tests(
                     {
                         "code": "plan.frozen_test_modified",
                         "message": (
-                            f"Frozen test '{test_name}' in {rel_path} added suppressions: {added_supp}"
+                            f"Frozen test '{test_name}' in {rel_path} added "
+                            f"suppressions: {added_supp}"
                         ),
                         "path": rel_path,
                         "test": test_name,
@@ -487,7 +498,9 @@ def _verify_review_verdict(
             [
                 {
                     "code": "review.missing",
-                    "message": "R3+ verification requires --review pointing to a SHA-bound review.json.",
+                    "message": (
+                        "R3+ verification requires --review pointing to a SHA-bound review.json."
+                    ),
                 }
             ],
             False,
@@ -523,7 +536,8 @@ def _verify_review_verdict(
             {
                 "code": "review.sha_mismatch",
                 "message": (
-                    f"review.json SHAs (base={doc.get('base_sha')}, reviewed={doc.get('reviewed_sha')}) "
+                    f"review.json SHAs (base={doc.get('base_sha')}, "
+                    f"reviewed={doc.get('reviewed_sha')}) "
                     f"do not match verified range ({base_sha}..{head_sha})."
                 ),
             }
@@ -550,7 +564,7 @@ def run_verify(
     review_path: str | None = None,
     declared_tier: str | None = None,
 ) -> CommandResult:
-    """Execute risk-tiered verification gates (``R0``–``R4``) across ``base..head``.
+    """Execute risk-tiered verification gates (``R0``-``R4``) across ``base..head``.
 
     Parameters
     ----------
@@ -661,7 +675,9 @@ def run_verify(
         elif frozen is not None:
             try:
                 frozen_sha = resolve_rev(repo_root, frozen)
-                frozen_inventory = _collect_frozen_inventory(repo_root, config, base_sha, frozen_sha)
+                frozen_inventory = _collect_frozen_inventory(
+                    repo_root, config, base_sha, frozen_sha
+                )
             except (GitError, SyntaxError) as exc:
                 return CommandResult(
                     command="verify",
@@ -675,7 +691,9 @@ def run_verify(
             errors.append(
                 {
                     "code": "plan.acceptance_missing",
-                    "message": "R2+ verification requires a frozen PLAN (acceptance.yaml or --frozen SHA).",
+                    "message": (
+                        "R2+ verification requires a frozen PLAN (acceptance.yaml or --frozen SHA)."
+                    ),
                 }
             )
         else:

@@ -56,8 +56,12 @@ default_tier = "R2"
         (repo / "openspec").mkdir()
         (repo / "openspec" / "config.yaml").write_text("schema: spec-driven\n", encoding="utf-8")
         (repo / "openspec" / "changes" / "demo").mkdir(parents=True)
-        (repo / "openspec" / "changes" / "demo" / "proposal.md").write_text("# Demo\n", encoding="utf-8")
-        (repo / "openspec" / "changes" / "demo" / "tasks.md").write_text("- [x] Done\n", encoding="utf-8")
+        (repo / "openspec" / "changes" / "demo" / "proposal.md").write_text(
+            "# Demo\n", encoding="utf-8"
+        )
+        (repo / "openspec" / "changes" / "demo" / "tasks.md").write_text(
+            "- [x] Done\n", encoding="utf-8"
+        )
 
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
@@ -129,7 +133,9 @@ def test_plan_and_verify_append_only_frozen_tests_and_weakening_rejection(tmp_pa
     plan_sha = _git(repo, "rev-parse", "HEAD")
 
     cfg = load_config(repo)
-    plan_res = run_plan(repo, cfg, change="demo", base=base, head=plan_sha, profile="pure", declared_tier="R2")
+    plan_res = run_plan(
+        repo, cfg, change="demo", base=base, head=plan_sha, profile="pure", declared_tier="R2"
+    )
     assert plan_res.exit_code == EXIT_OK
     assert plan_res.data["frozen_test_count"] == 1
     _git(repo, "add", ".")
@@ -189,7 +195,18 @@ def test_verify_r3_requires_exact_sha_bound_review_json(tmp_path: Path) -> None:
     plan_sha = _git(repo, "rev-parse", "HEAD")
 
     cfg = load_config(repo)
-    assert run_plan(repo, cfg, change="demo", base=base, head=plan_sha, profile="storage", declared_tier="R3").exit_code == EXIT_OK
+    assert (
+        run_plan(
+            repo,
+            cfg,
+            change="demo",
+            base=base,
+            head=plan_sha,
+            profile="storage",
+            declared_tier="R3",
+        ).exit_code
+        == EXIT_OK
+    )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "commit acceptance")
 
@@ -231,7 +248,9 @@ def test_verify_r3_requires_exact_sha_bound_review_json(tmp_path: Path) -> None:
     assert pass_res.exit_code == EXIT_OK
 
 
-def test_verify_and_archive_check_reject_dirty_checkout_and_incomplete_archive(tmp_path: Path) -> None:
+def test_verify_and_archive_check_reject_dirty_checkout_and_incomplete_archive(
+    tmp_path: Path,
+) -> None:
     repo = _init_project(tmp_path, runner="unittest")
     base = _git(repo, "rev-parse", "HEAD")
 

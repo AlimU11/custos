@@ -66,7 +66,9 @@ def test_parser_registers_all_v01_subcommands() -> None:
         assert ns.command == argv[0]
 
 
-def test_cli_invalid_arguments_return_exit_code_2_and_json(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_invalid_arguments_return_exit_code_2_and_json(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     code = main(["unknown-subcommand"])
     assert code == EXIT_ERROR
     out = capsys.readouterr().out.strip()

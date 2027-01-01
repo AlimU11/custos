@@ -138,7 +138,7 @@ class CustosConfig:
 
 
 def tier_rank(tier: str) -> int:
-    """Return the integer ordinal rank (``0``–``4``) for a risk tier.
+    """Return the integer ordinal rank (``0``-``4``) for a risk tier.
 
     Parameters
     ----------
@@ -153,7 +153,7 @@ def tier_rank(tier: str) -> int:
     Raises
     ------
     ConfigError
-        If ``tier`` is not one of ``R0``–``R4``.
+        If ``tier`` is not one of ``R0``-``R4``.
     """
     if tier not in RISK_TIERS:
         raise ConfigError(f"Invalid risk tier {tier!r}; expected one of {', '.join(RISK_TIERS)}.")
@@ -366,7 +366,9 @@ def load_config(repo_root: Path) -> CustosConfig:
         try:
             re.compile(pattern)
         except re.error as exc:
-            raise ConfigError(f"Invalid regex in [tool.custos.hygiene].forbid_regex {pattern!r}: {exc}") from exc
+            raise ConfigError(
+                f"Invalid regex in [tool.custos.hygiene].forbid_regex {pattern!r}: {exc}"
+            ) from exc
 
     wheel_import_check = _as_bool(
         raw_hygiene.get("wheel_import_check"),

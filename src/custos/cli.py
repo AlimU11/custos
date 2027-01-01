@@ -85,8 +85,7 @@ def format_result(result: CommandResult, fmt: str = "json") -> str:
 
     lines = [f"[{result.status}] custos {result.command} (exit={result.exit_code})"]
     if result.data:
-        for key in sorted(result.data):
-            lines.append(f"  {key}: {result.data[key]}")
+        lines.extend(f"  {key}: {result.data[key]}" for key in sorted(result.data))
     for err in result.errors:
         code = err.get("code", "error")
         msg = err.get("message", "")
@@ -189,18 +188,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_evidence.add_argument("--base", required=True, help="Base Git revision.")
     p_evidence.add_argument("--head", default="HEAD", help="Target Git revision (default: HEAD).")
 
-    p_hygiene = subparsers.add_parser("hygiene", help="Run docstring, leak, wheel, and docs checks.")
+    p_hygiene = subparsers.add_parser(
+        "hygiene", help="Run docstring, leak, wheel, and docs checks."
+    )
     _add_common_flags(p_hygiene)
     p_hygiene.add_argument("--docs", action="store_true", help="Run public NumPy docstring checks.")
     p_hygiene.add_argument("--leaks", action="store_true", help="Run forbidden-regex leak scan.")
     p_hygiene.add_argument("--wheel", action="store_true", help="Run isolated wheel import check.")
-    p_hygiene.add_argument("--examples", action="store_true", help="Run documentation code examples.")
-    p_hygiene.add_argument("--imports", action="store_true", help="Run optional tach boundary check.")
+    p_hygiene.add_argument(
+        "--examples", action="store_true", help="Run documentation code examples."
+    )
+    p_hygiene.add_argument(
+        "--imports", action="store_true", help="Run optional tach boundary check."
+    )
 
     p_mutate = subparsers.add_parser("mutate", help="Run 4-state semantic mutation oracle.")
     _add_common_flags(p_mutate)
     p_mutate.add_argument("--suite", default=None, help="Optional mutation suite name.")
-    p_mutate.add_argument("--config", dest="mutate_config", default=None, help="Path to mutation suite YAML.")
+    p_mutate.add_argument(
+        "--config", dest="mutate_config", default=None, help="Path to mutation suite YAML."
+    )
 
     p_skills = subparsers.add_parser("skills", help="Manage bundled role skill pack.")
     _add_common_flags(p_skills)

@@ -97,23 +97,14 @@ def test_forbidden_patterns_detects_leak_in_tracked_files(tmp_path: Path) -> Non
 def test_docs_examples_executes_python_blocks_and_flags_failures(tmp_path: Path) -> None:
     readme = tmp_path / "README.md"
     readme.write_text(
-        "# Demo\n\n"
-        "```python\n"
-        "assert 2 + 2 == 4\n"
-        "```\n\n"
-        "```console\n"
-        "not python at all\n"
-        "```\n",
+        "# Demo\n\n```python\nassert 2 + 2 == 4\n```\n\n```console\nnot python at all\n```\n",
         encoding="utf-8",
     )
     assert check_docs_examples(tmp_path, ("README.md",)) == []
 
     broken = tmp_path / "BROKEN.md"
     broken.write_text(
-        "# Broken\n\n"
-        "```python\n"
-        "raise ValueError('boom')\n"
-        "```\n",
+        "# Broken\n\n```python\nraise ValueError('boom')\n```\n",
         encoding="utf-8",
     )
     failures = check_docs_examples(tmp_path, ("BROKEN.md",))

@@ -36,10 +36,11 @@ def _is_dataclass(node: ast.ClassDef) -> bool:
 
 def _non_self_params(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     """Return parameter names excluding ``self`` and ``cls``."""
-    names: list[str] = []
-    for arg in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs):
-        if arg.arg not in {"self", "cls"}:
-            names.append(arg.arg)
+    names = [
+        arg.arg
+        for arg in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)
+        if arg.arg not in {"self", "cls"}
+    ]
     if func.args.vararg is not None:
         names.append(func.args.vararg.arg)
     if func.args.kwarg is not None:
@@ -131,7 +132,9 @@ def check_numpy_docstrings(
                         "code": "hygiene.docstring_missing",
                         "symbol": mod_name,
                         "path": rel_path,
-                        "message": f"Public module '{mod_name}' ({rel_path}) is missing a docstring.",
+                        "message": (
+                            f"Public module '{mod_name}' ({rel_path}) is missing a docstring."
+                        ),
                     }
                 )
 
@@ -153,7 +156,10 @@ def check_numpy_docstrings(
                                 "code": "hygiene.docstring_missing",
                                 "symbol": cls_symbol,
                                 "path": rel_path,
-                                "message": f"Public class '{cls_symbol}' in {rel_path} is missing a docstring.",
+                                "message": (
+                                    f"Public class '{cls_symbol}' in {rel_path} "
+                                    "is missing a docstring."
+                                ),
                             }
                         )
                     elif _is_dataclass(stmt):
@@ -383,7 +389,9 @@ def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
                 [
                     {
                         "code": "hygiene.wheel_install_failed",
-                        "message": f"Wheel install failed: {(install.stderr or install.stdout).strip()}",
+                        "message": (
+                            f"Wheel install failed: {(install.stderr or install.stdout).strip()}"
+                        ),
                     }
                 ],
                 False,

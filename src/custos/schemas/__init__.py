@@ -44,7 +44,9 @@ def load_acceptance_template(profile: str) -> dict[str, Any]:
         If ``profile`` is not a supported profile name.
     """
     if profile not in PROFILES:
-        raise ValueError(f"Unknown acceptance profile {profile!r}; expected one of {', '.join(PROFILES)}.")
+        raise ValueError(
+            f"Unknown acceptance profile {profile!r}; expected one of {', '.join(PROFILES)}."
+        )
     filename = f"acceptance_{profile}.yaml"
     raw = resources.files(__package__).joinpath(filename).read_text(encoding="utf-8")
     loaded = yaml.safe_load(raw)

@@ -106,7 +106,9 @@ def test_evidence_passes_when_only_new_test_file_added(tmp_path: Path) -> None:
     assert res.data["new"]["tests/test_new.py"]["total_assertions"] == 1
 
 
-def test_evidence_flags_semantic_weakening_suppression_and_double_in_git_history(tmp_path: Path) -> None:
+def test_evidence_flags_semantic_weakening_suppression_and_double_in_git_history(
+    tmp_path: Path,
+) -> None:
     repo = _init_repo(tmp_path)
     (repo / "tests").mkdir()
     test_file = repo / "tests" / "test_core.py"

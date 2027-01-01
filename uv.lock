@@ -31,9 +31,9 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0,<7" }]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "ruff", specifier = ">=0.9" },
-    { name = "ty", specifier = ">=0.0.1a1" },
+    { name = "pytest", specifier = ">=9.0" },
+    { name = "ruff", specifier = ">=0.15" },
+    { name = "ty", specifier = ">=1.0" },
 ]
 
 [[package]]

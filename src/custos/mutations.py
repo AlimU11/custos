@@ -95,9 +95,7 @@ def _matches_expected_exception(expected: Any, exc: BaseException) -> bool:
     if type(exc).__name__ != expected_name:
         return False
     match_text = expected.get("match")
-    if isinstance(match_text, str) and match_text not in str(exc):
-        return False
-    return True
+    return not (isinstance(match_text, str) and match_text not in str(exc))
 
 
 def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
@@ -310,11 +308,20 @@ def run_mutate(
                 status="error",
                 exit_code=EXIT_ERROR,
                 data={"suite": sname},
-                errors=({"code": "mutate.suite_missing", "message": f"Unknown mutation suite: {sname}"},),
+                errors=(
+                    {"code": "mutate.suite_missing", "message": f"Unknown mutation suite: {sname}"},
+                ),
             )
         for entry in suites_map[sname]:
             if not isinstance(entry, dict) or not all(
-                k in entry for k in ("name", "expected_healthy", "expected_fault", "baseline_cmd", "mutated_cmd")
+                k in entry
+                for k in (
+                    "name",
+                    "expected_healthy",
+                    "expected_fault",
+                    "baseline_cmd",
+                    "mutated_cmd",
+                )
             ):
                 return CommandResult(
                     command="mutate",

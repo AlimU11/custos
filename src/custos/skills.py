@@ -50,7 +50,9 @@ def load_bundled_skill(name: str) -> str:
         If ``name`` is not a recognized bundled skill name.
     """
     if name not in SKILL_NAMES:
-        raise ValueError(f"Unknown bundled skill {name!r}; expected one of {', '.join(SKILL_NAMES)}.")
+        raise ValueError(
+            f"Unknown bundled skill {name!r}; expected one of {', '.join(SKILL_NAMES)}."
+        )
     return (
         resources.files("custos.bundled_skills")
         .joinpath(name)
@@ -106,9 +108,7 @@ def inspect_skills_status(repo_root: Path, *, target: str = ".agents/skills") ->
             modified_skills.append(name)
 
     version_mismatch = installed_version != __version__
-    if manifest_missing and len(missing_skills) == len(SKILL_NAMES):
-        state = "missing"
-    elif missing_skills:
+    if (manifest_missing and len(missing_skills) == len(SKILL_NAMES)) or missing_skills:
         state = "missing"
     elif modified_skills:
         state = "modified"

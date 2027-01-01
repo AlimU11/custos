@@ -106,9 +106,7 @@ def _is_assertion_call(node: ast.Call) -> bool:
     leaf = parts[-1]
     if len(parts) >= 2 and parts[-2] == "self" and leaf.startswith("assert"):
         return True
-    if dotted in {"pytest.raises", "pytest.warns"}:
-        return True
-    return False
+    return dotted in {"pytest.raises", "pytest.warns"}
 
 
 def _extract_test_metrics(
@@ -144,12 +142,10 @@ def _extract_test_metrics(
                     suppressions.add(token)
                 if token in _DOUBLE_NAMES:
                     doubles.add(token)
-        elif isinstance(child, ast.Name):
-            if child.id in _DOUBLE_NAMES:
-                doubles.add(child.id)
-        elif isinstance(child, ast.Attribute):
-            if child.attr in _DOUBLE_NAMES:
-                doubles.add(child.attr)
+        elif isinstance(child, ast.Name) and child.id in _DOUBLE_NAMES:
+            doubles.add(child.id)
+        elif isinstance(child, ast.Attribute) and child.attr in _DOUBLE_NAMES:
+            doubles.add(child.attr)
 
     return TestFunctionMetrics(
         name=qualified_name,
@@ -188,10 +184,11 @@ def analyze_python_source(source: str) -> FileAstSummary:
                 tests[stmt.name] = _extract_test_metrics(stmt, stmt.name)
         elif isinstance(stmt, ast.ClassDef):
             for item in stmt.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if item.name.startswith("test_"):
-                        qname = f"{stmt.name}.{item.name}"
-                        tests[qname] = _extract_test_metrics(item, qname)
+                if isinstance(
+                    item, (ast.FunctionDef, ast.AsyncFunctionDef)
+                ) and item.name.startswith("test_"):
+                    qname = f"{stmt.name}.{item.name}"
+                    tests[qname] = _extract_test_metrics(item, qname)
 
     all_suppressions = sorted({s for m in tests.values() for s in m.suppressions})
     all_doubles = sorted({d for m in tests.values() for d in m.doubles})
@@ -242,13 +239,13 @@ def diff_file_summaries(before: FileAstSummary, after: FileAstSummary) -> dict[s
         if prev.assertion_hashes != curr.assertion_hashes:
             modified_assertion_bodies.append(name)
         new_supp = sorted(set(curr.suppressions) - set(prev.suppressions))
-        for item in new_supp:
-            added_suppressions.append(f"{name}:{item}")
+        added_suppressions.extend(f"{name}:{item}" for item in new_supp)
         new_dbl = sorted(set(curr.doubles) - set(prev.doubles))
-        for item in new_dbl:
-            added_doubles.append(f"{name}:{item}")
+        added_doubles.extend(f"{name}:{item}" for item in new_dbl)
 
-    removed_assertions = max(0, before.total_assertions - after.total_assertions, per_test_assertion_drop)
+    removed_assertions = max(
+        0, before.total_assertions - after.total_assertions, per_test_assertion_drop
+    )
     weakened = bool(
         removed_tests
         or removed_assertions > 0
@@ -353,7 +350,9 @@ def run_evidence(
             errors.append(
                 {
                     "code": "evidence.file_deleted",
-                    "message": f"Evidence file deleted between {base_sha[:8]} and {head_sha[:8]}: {path}",
+                    "message": (
+                        f"Evidence file deleted between {base_sha[:8]} and {head_sha[:8]}: {path}"
+                    ),
                     "path": path,
                 }
             )
@@ -361,7 +360,9 @@ def run_evidence(
             if is_py:
                 source_old_path = old_path or path
                 try:
-                    before = analyze_python_source(show_file_at_rev(repo_root, base_sha, source_old_path))
+                    before = analyze_python_source(
+                        show_file_at_rev(repo_root, base_sha, source_old_path)
+                    )
                     after = analyze_python_source(show_file_at_rev(repo_root, head_sha, path))
                 except (GitError, SyntaxError) as exc:
                     return CommandResult(
