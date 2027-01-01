@@ -1,15 +1,8 @@
 # custos
 
-*Quis custodiet ipsos custodes?* — **Trust the evidence. Verify the change.**
+*Quis custodiet ipsos custodes?*
 
-`custos` provides **risk-based acceptance gates for AI-generated code**: freeze expectations before implementation, detect weakened test evidence via non-importing AST diffs, and verify that every required obligation passed for the exact Git revision.
-
-```diff
-- assert calculate_total(items) == 1250
-+ assert calculate_total(items) >= 0
-```
-
-Same test count, same assertion count, same line coverage — `custos evidence` and `custos verify` flag the weakened assertion body directly from Git objects without importing candidate code.
+`custos` is a risk-tiered verification harness and acceptance gate for spec-driven AI software engineering. It freezes expectations before implementation, detects weakened test evidence via non-importing AST diffs, and verifies that every required obligation passed for the exact Git revision.
 
 ## Core principles
 

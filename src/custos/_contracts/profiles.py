@@ -100,6 +100,38 @@ def _merge_checks(parent_checks: list[Any], child_checks: list[Any]) -> list[Any
     return merged
 
 
+def _validate_raw_obligations(
+    profile_name: str,
+    raw_obligations: Any,
+) -> list[dict[str, Any]]:
+    if raw_obligations is None:
+        return []
+    if not isinstance(raw_obligations, list):
+        raise ProfileError(
+            f"Profile '{profile_name}' field 'obligations' must be a list of mappings.",
+            code="profile.invalid_obligation",
+            is_policy_failure=False,
+        )
+    validated: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_obligations):
+        if not isinstance(entry, dict):
+            raise ProfileError(
+                f"Profile '{profile_name}' obligations[{idx}] must be a mapping with an 'id' key, "
+                f"got {type(entry).__name__}.",
+                code="profile.invalid_obligation",
+                is_policy_failure=False,
+            )
+        oid = entry.get("id")
+        if not isinstance(oid, str) or not oid.strip():
+            raise ProfileError(
+                f"Profile '{profile_name}' obligations[{idx}] requires a non-empty string 'id'.",
+                code="profile.invalid_obligation",
+                is_policy_failure=False,
+            )
+        validated.append(dict(entry))
+    return validated
+
+
 def _merge_obligations(
     parent_obs: list[dict[str, Any]],
     child_obs: list[dict[str, Any]],
@@ -150,15 +182,24 @@ def _resolve_recursive(
                 is_policy_failure=True,
             )
 
+    child_obs = _validate_raw_obligations(profile_name, raw.get("obligations"))
+    raw_min_tier = raw.get("minimum_tier")
+    child_min_tier: str | None = str(raw_min_tier) if raw_min_tier is not None else None
+    if child_min_tier is not None:
+        tier_rank(child_min_tier)
+
     parent_name = raw.get("extends")
     if parent_name is None:
-        return {
+        result_doc: dict[str, Any] = {
             "schema_version": int(raw.get("schema_version", 1)),
             "profile": profile_name,
             "default_tier": str(raw.get("default_tier", "R2")),
             "checks": list(raw.get("checks", [])),
-            "obligations": list(raw.get("obligations", [])),
+            "obligations": child_obs,
         }
+        if child_min_tier is not None:
+            result_doc["minimum_tier"] = child_min_tier
+        return result_doc
 
     if not isinstance(parent_name, str) or not parent_name.strip():
         raise ProfileError(
@@ -189,14 +230,30 @@ def _resolve_recursive(
     else:
         effective_tier = parent_tier
 
+    parent_min_tier: str | None = parent.get("minimum_tier")
+    effective_min_tier: str | None = parent_min_tier
+    if child_min_tier is not None:
+        if parent_min_tier is not None and tier_rank(child_min_tier) < tier_rank(parent_min_tier):
+            raise ProfileError(
+                f"Profile '{profile_name}' declares minimum_tier {child_min_tier}, which is lower "
+                f"than parent '{parent_name}' minimum_tier {parent_min_tier}.",
+                code="profile.downgrade_forbidden",
+                is_policy_failure=True,
+            )
+        effective_min_tier = (
+            max_tier(parent_min_tier, child_min_tier)
+            if parent_min_tier is not None
+            else child_min_tier
+        )
+
     merged_checks = _merge_checks(list(parent.get("checks", [])), list(raw.get("checks", [])))
     merged_obs = _merge_obligations(
         list(parent.get("obligations", [])),
-        list(raw.get("obligations", [])),
+        child_obs,
     )
     resolved_schema = max(int(parent.get("schema_version", 1)), int(raw.get("schema_version", 1)))
 
-    return {
+    resolved: dict[str, Any] = {
         "schema_version": resolved_schema,
         "profile": profile_name,
         "extends": parent_name.strip(),
@@ -204,6 +261,9 @@ def _resolve_recursive(
         "checks": merged_checks,
         "obligations": merged_obs,
     }
+    if effective_min_tier is not None:
+        resolved["minimum_tier"] = effective_min_tier
+    return resolved
 
 
 def load_profile(

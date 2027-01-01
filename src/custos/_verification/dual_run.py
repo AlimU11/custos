@@ -230,7 +230,7 @@ def run_dual_run(
                 errors=({"code": "dual_run.invalid_scenario", "message": str(exc)},),
             )
 
-        scenario_id = f"scenario:{idx}"
+        scenario_id = f"scenario-{idx}"
         t_rc, t_errs, _t_out, t_spawn_err = _run_cli_scenario(
             trusted_argv, scenario_argv, repo_root
         )

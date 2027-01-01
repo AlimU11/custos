@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import copy
 import os
 import sys
 from pathlib import Path
@@ -32,6 +34,210 @@ from custos.config import (
 from custos.evidence import analyze_python_source
 
 _TIER_R2_RANK = 2
+_PROTECTED_ACCEPTANCE_KEYS: tuple[str, ...] = (
+    "schema_version",
+    "profile",
+    "risk_tier",
+    "dimensions",
+    "requirements",
+    "obligations",
+    "frozen_instances",
+    "allow_empty_reason",
+)
+_PARAMETRIZE_MIN_ARGS = 2
+
+
+def _find_test_ast_node(
+    source: str,
+    test_name: str,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    tree = ast.parse(source)
+    if "." in test_name:
+        cls_name, fn_name = test_name.split(".", 1)
+        for stmt in tree.body:
+            if isinstance(stmt, ast.ClassDef) and stmt.name == cls_name:
+                for item in stmt.body:
+                    if isinstance(
+                        item, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ) and item.name == fn_name:
+                        return item
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == test_name:
+            return stmt
+    return None
+
+
+def _is_parametrize_decorator(dec: ast.expr) -> bool:
+    if not isinstance(dec, ast.Call):
+        return False
+    parts: list[str] = []
+    cur: ast.expr = dec.func
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    dotted = ".".join(reversed(parts))
+    return dotted.endswith("mark.parametrize") or dotted == "parametrize"
+
+
+def _is_literal_ast(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        return isinstance(node.operand, ast.Constant)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return all(_is_literal_ast(el) for el in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(
+            (k is None or _is_literal_ast(k)) and _is_literal_ast(v)
+            for k, v in zip(node.keys, node.values, strict=True)
+        )
+    return False
+
+
+def _is_append_only_literal_seq(plan_node: ast.expr, head_node: ast.expr) -> bool:
+    if not isinstance(plan_node, (ast.List, ast.Tuple)) or not isinstance(
+        head_node, (ast.List, ast.Tuple)
+    ):
+        return False
+    if len(head_node.elts) < len(plan_node.elts):
+        return False
+    if not all(_is_literal_ast(el) for el in plan_node.elts) or not all(
+        _is_literal_ast(el) for el in head_node.elts
+    ):
+        return False
+    return all(
+        ast.dump(plan_node.elts[i], include_attributes=False)
+        == ast.dump(head_node.elts[i], include_attributes=False)
+        for i in range(len(plan_node.elts))
+    )
+
+
+def _is_append_only_parametrize_call(plan_dec: ast.expr, head_dec: ast.expr) -> bool:
+    if not isinstance(plan_dec, ast.Call) or not isinstance(head_dec, ast.Call):
+        return False
+    if len(plan_dec.args) < _PARAMETRIZE_MIN_ARGS or len(head_dec.args) < _PARAMETRIZE_MIN_ARGS:
+        return False
+    if ast.dump(plan_dec.func, include_attributes=False) != ast.dump(
+        head_dec.func, include_attributes=False
+    ):
+        return False
+    if ast.dump(plan_dec.args[0], include_attributes=False) != ast.dump(
+        head_dec.args[0], include_attributes=False
+    ):
+        return False
+    if not _is_append_only_literal_seq(plan_dec.args[1], head_dec.args[1]):
+        return False
+    if len(plan_dec.args) != len(head_dec.args):
+        return False
+    plan_kw = {kw.arg: kw.value for kw in plan_dec.keywords}
+    head_kw = {kw.arg: kw.value for kw in head_dec.keywords}
+    if set(plan_kw) != set(head_kw):
+        return False
+    for key, p_val in plan_kw.items():
+        h_val = head_kw[key]
+        if key == "ids":
+            if not _is_append_only_literal_seq(p_val, h_val):
+                return False
+        elif ast.dump(p_val, include_attributes=False) != ast.dump(
+            h_val, include_attributes=False
+        ):
+            return False
+    return True
+
+
+def _is_append_only_parametrize_extension(
+    plan_source: str,
+    head_source: str,
+    test_name: str,
+) -> bool:
+    """Return True if ``test_name`` only appended literal items to ``@pytest.mark.parametrize``."""
+    try:
+        plan_fn = _find_test_ast_node(plan_source, test_name)
+        head_fn = _find_test_ast_node(head_source, test_name)
+    except SyntaxError:
+        return False
+    if plan_fn is None or head_fn is None or type(plan_fn) is not type(head_fn):
+        return False
+
+    plan_param_decs = [d for d in plan_fn.decorator_list if _is_parametrize_decorator(d)]
+    head_param_decs = [d for d in head_fn.decorator_list if _is_parametrize_decorator(d)]
+    if not plan_param_decs or len(plan_param_decs) != len(head_param_decs):
+        return False
+
+    plan_stripped = copy.deepcopy(plan_fn)
+    head_stripped = copy.deepcopy(head_fn)
+    plan_stripped.decorator_list = [
+        d for d in plan_fn.decorator_list if not _is_parametrize_decorator(d)
+    ]
+    head_stripped.decorator_list = [
+        d for d in head_fn.decorator_list if not _is_parametrize_decorator(d)
+    ]
+    if ast.dump(plan_stripped, include_attributes=False) != ast.dump(
+        head_stripped, include_attributes=False
+    ):
+        return False
+
+    return all(
+        _is_append_only_parametrize_call(p_dec, h_dec)
+        for p_dec, h_dec in zip(plan_param_decs, head_param_decs, strict=True)
+    )
+
+
+def resolve_trusted_acceptance_doc(
+    repo_root: Path,
+    *,
+    plan_sha: str | None,
+    acceptance_doc: dict[str, Any] | None,
+    change: str | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Reconstruct ``acceptance.yaml`` from Git at ``PLAN`` and detect post-PLAN tampering.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    plan_sha : str or None
+        Resolved ``PLAN`` commit SHA.
+    acceptance_doc : dict[str, Any] or None
+        Working-tree ``acceptance.yaml`` mapping.
+    change : str or None
+        Active OpenSpec change name.
+
+    Returns
+    -------
+    tuple[dict[str, Any] | None, list[dict[str, Any]]]
+        ``(trusted_acceptance_doc, tamper_errors)``.
+    """
+    if plan_sha is None or change is None:
+        return acceptance_doc, []
+
+    rel_acc = f"openspec/changes/{change}/acceptance.yaml"
+    try:
+        git_text = show_file_at_rev(repo_root, plan_sha, rel_acc)
+        git_doc = yaml.safe_load(git_text)
+    except (GitError, yaml.YAMLError):
+        return acceptance_doc, []
+
+    if not isinstance(git_doc, dict):
+        return acceptance_doc, []
+
+    errors: list[dict[str, Any]] = []
+    if acceptance_doc is not None:
+        errors.extend(
+            {
+                "code": "plan.acceptance_tampered",
+                "field": key,
+                "message": (
+                    f"acceptance.yaml field '{key}' was modified after PLAN ({plan_sha[:8]})."
+                ),
+            }
+            for key in _PROTECTED_ACCEPTANCE_KEYS
+            if acceptance_doc.get(key) != git_doc.get(key)
+        )
+    return git_doc, errors
 
 
 def _resolve_plan_python(repo_root: Path, config: CustosConfig, override: str | None) -> Path:
@@ -152,8 +358,14 @@ def check_frozen_tests(
     repo_root: Path,
     head_sha: str,
     frozen_inventory: dict[str, dict[str, dict[str, Any]]],
+    *,
+    plan_sha: str | None = None,
 ) -> list[dict[str, Any]]:
     """Verify every frozen ``test_*`` remains present and unmodified at ``head_sha``.
+
+    Permits strictly append-only literal additions to ``@pytest.mark.parametrize``
+    when ``plan_sha`` is supplied and all prior parameter values and the function
+    body remain identical.
 
     Parameters
     ----------
@@ -163,6 +375,9 @@ def check_frozen_tests(
         Target commit SHA.
     frozen_inventory : dict[str, dict[str, dict[str, Any]]]
         Trusted frozen test inventory reconstructed from ``PLAN``.
+    plan_sha : str or None, default=None
+        Optional ``PLAN`` commit SHA used to check static append-only
+        ``@pytest.mark.parametrize`` extensions.
 
     Returns
     -------
@@ -187,6 +402,13 @@ def check_frozen_tests(
             )
             continue
 
+        plan_source: str | None = None
+        if plan_sha is not None:
+            try:
+                plan_source = show_file_at_rev(repo_root, plan_sha, rel_path)
+            except GitError:
+                plan_source = None
+
         for test_name, expected in sorted(frozen_tests.items()):
             current = summary.tests.get(test_name)
             if current is None:
@@ -200,17 +422,21 @@ def check_frozen_tests(
                 )
                 continue
             if current.body_hash != expected.get("body_hash"):
-                violations.append(
-                    {
-                        "code": "plan.frozen_test_modified",
-                        "message": (
-                            f"Frozen test '{test_name}' in {rel_path} was modified after PLAN."
-                        ),
-                        "path": rel_path,
-                        "test": test_name,
-                    }
+                is_append_only_param = plan_source is not None and (
+                    _is_append_only_parametrize_extension(plan_source, source, test_name)
                 )
-                continue
+                if not is_append_only_param:
+                    violations.append(
+                        {
+                            "code": "plan.frozen_test_modified",
+                            "message": (
+                                f"Frozen test '{test_name}' in {rel_path} was modified after PLAN."
+                            ),
+                            "path": rel_path,
+                            "test": test_name,
+                        }
+                    )
+                    continue
             expected_supp = set(expected.get("suppressions", []))
             added_supp = sorted(set(current.suppressions) - expected_supp)
             if added_supp:
@@ -236,6 +462,7 @@ def resolve_trusted_frozen_inventory(
     head_sha: str,
     acceptance_doc: dict[str, Any] | None,
     frozen_arg: str | None,
+    change: str | None = None,
 ) -> tuple[dict[str, dict[str, dict[str, Any]]] | None, str | None, list[dict[str, Any]], bool]:
     """Reconstruct frozen test inventory from Git objects at PLAN and check ancestry/tampering.
 
@@ -253,6 +480,8 @@ def resolve_trusted_frozen_inventory(
         Parsed ``acceptance.yaml`` mapping, if present.
     frozen_arg : str or None
         Optional explicit ``--frozen`` revision argument.
+    change : str or None, default=None
+        Optional active OpenSpec change name for Git ``acceptance.yaml`` lookup at ``PLAN``.
 
     Returns
     -------
@@ -273,7 +502,11 @@ def resolve_trusted_frozen_inventory(
     except GitError as exc:
         return None, None, [{"code": exc.code, "message": str(exc)}], True
 
-    raw_doc_plan = acceptance_doc.get("plan_sha") if acceptance_doc is not None else None
+    raw_doc_plan = (
+        (acceptance_doc.get("expectations_sha") or acceptance_doc.get("plan_sha"))
+        if acceptance_doc is not None
+        else None
+    )
     doc_plan_sha: str | None = None
     if isinstance(raw_doc_plan, str) and raw_doc_plan.strip():
         try:
@@ -297,15 +530,33 @@ def resolve_trusted_frozen_inventory(
         and doc_plan_sha is not None
         and explicit_plan_sha != doc_plan_sha
     ):
-        errors.append(
-            {
-                "code": "plan.acceptance_tampered",
-                "message": (
-                    f"acceptance.yaml plan_sha ({doc_plan_sha[:8]}) does not match "
-                    f"--frozen PLAN ({explicit_plan_sha[:8]})."
-                ),
-            }
-        )
+        # Allow the standard two-commit PLAN workflow:
+        # BASE -> expectations_sha (tests) -> explicit_plan_sha (committed acceptance.yaml) -> HEAD
+        # when acceptance.yaml exists at explicit_plan_sha and frozen tests did not change.
+        valid_committed_plan = False
+        if change is not None:
+            rel_acc = f"openspec/changes/{change}/acceptance.yaml"
+            try:
+                show_file_at_rev(repo_root, explicit_plan_sha, rel_acc)
+                if (
+                    is_ancestor(repo_root, base_sha, doc_plan_sha)
+                    and is_ancestor(repo_root, doc_plan_sha, explicit_plan_sha)
+                    and collect_frozen_inventory(repo_root, config, base_sha, doc_plan_sha)
+                    == collect_frozen_inventory(repo_root, config, base_sha, explicit_plan_sha)
+                ):
+                    valid_committed_plan = True
+            except (GitError, SyntaxError):
+                valid_committed_plan = False
+        if not valid_committed_plan:
+            errors.append(
+                {
+                    "code": "plan.acceptance_tampered",
+                    "message": (
+                        f"acceptance.yaml plan_sha ({doc_plan_sha[:8]}) does not match "
+                        f"--frozen PLAN ({explicit_plan_sha[:8]})."
+                    ),
+                }
+            )
 
     if acceptance_doc is not None:
         raw_doc_base = acceptance_doc.get("base_sha")
@@ -468,6 +719,32 @@ def run_plan(
             errors=({"code": exc.code, "message": str(exc)},),
         )
 
+    profile_min_tier = template.get("minimum_tier")
+    if (
+        declared_tier is not None
+        and isinstance(profile_min_tier, str)
+        and tier_rank(declared_tier) < tier_rank(profile_min_tier)
+    ):
+        return CommandResult(
+            command="plan",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "profile": profile,
+                "minimum_tier": profile_min_tier,
+                "declared_tier": declared_tier,
+            },
+            errors=(
+                {
+                    "code": "profile.downgrade_forbidden",
+                    "message": (
+                        f"Declared tier {declared_tier} is below profile '{profile}' "
+                        f"minimum_tier {profile_min_tier}."
+                    ),
+                },
+            ),
+        )
+
     effective_declared = declared_tier or str(template.get("default_tier", "R2"))
     try:
         effective, floor, _per_file = resolve_effective_tier(
@@ -586,6 +863,7 @@ def run_plan(
         "profile": profile,
         "risk_tier": effective,
         "base_sha": base_sha,
+        "expectations_sha": plan_sha,
         "plan_sha": plan_sha,
         "checks": template.get("checks", []),
     }

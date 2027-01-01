@@ -14,7 +14,11 @@ from custos._git import (
     resolve_rev,
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos._verification.planning import check_frozen_tests, resolve_trusted_frozen_inventory
+from custos._verification.planning import (
+    check_frozen_tests,
+    resolve_trusted_acceptance_doc,
+    resolve_trusted_frozen_inventory,
+)
 from custos._verification.receipts import collect_receipt_files, verify_review_verdict
 from custos.config import (
     CustosConfig,
@@ -137,7 +141,7 @@ def run_accept(
     checks: dict[str, Any] = {}
 
     if rank >= _TIER_R2_RANK:
-        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+        frozen_inventory, plan_sha, plan_errors, is_plan_tool_error = (
             resolve_trusted_frozen_inventory(
                 repo_root,
                 config,
@@ -145,6 +149,7 @@ def run_accept(
                 head_sha=head_sha,
                 acceptance_doc=acceptance_doc,
                 frozen_arg=frozen,
+                change=change,
             )
         )
         if is_plan_tool_error:
@@ -161,6 +166,13 @@ def run_accept(
                 errors=tuple(plan_errors),
             )
         errors.extend(plan_errors)
+        _trusted_acc, acc_tamper_errors = resolve_trusted_acceptance_doc(
+            repo_root,
+            plan_sha=plan_sha,
+            acceptance_doc=acceptance_doc,
+            change=change,
+        )
+        errors.extend(acc_tamper_errors)
         if frozen_inventory is None:
             errors.append(
                 {
@@ -171,8 +183,12 @@ def run_accept(
                 }
             )
         else:
-            freeze_violations = check_frozen_tests(repo_root, head_sha, frozen_inventory)
-            checks["frozen_tests"] = "fail" if freeze_violations or plan_errors else "pass"
+            freeze_violations = check_frozen_tests(
+                repo_root, head_sha, frozen_inventory, plan_sha=plan_sha
+            )
+            checks["frozen_tests"] = (
+                "fail" if freeze_violations or plan_errors or acc_tamper_errors else "pass"
+            )
             errors.extend(freeze_violations)
 
     if rank >= _TIER_R3_RANK:
