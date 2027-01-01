@@ -1,0 +1,43 @@
+# risk-gated-verification Specification
+
+## Purpose
+
+Enforce path-floor risk tiers (`R0`–`R4`), append-only frozen contract tests (`R2+`), SHA-bound independent review verdicts (`R3+`), clean Git checkouts, and isolated OpenSpec roots.
+
+## Requirements
+
+### Requirement: Path-Floor Risk Tier Resolution
+The CLI SHALL compute the minimum risk tier (`R0`, `R1`, `R2`, `R3`, or `R4`) for a clean Git range `BASE..HEAD` from `[tool.custos.risk_floor]` glob patterns in `pyproject.toml`, allowing explicit escalation and rejecting any downgrade below the computed floor.
+
+#### Scenario: Escalation above path floor is accepted
+- **WHEN** changed files match only `R1` path rules and the change declares risk tier `R2`
+- **THEN** `custos tier` and `custos verify` SHALL accept the effective tier `R2` and enforce all `R2` gates
+
+#### Scenario: Downgrade below path floor is rejected
+- **WHEN** any changed file matches an `R3` path rule and the change declares risk tier `R1` or `R2`
+- **THEN** verification SHALL exit with code `1` and emit error code `risk.downgrade_forbidden`
+
+### Requirement: Append-Only Frozen Contract Tests
+For changes at effective tier `R2` or higher, `custos plan` SHALL record the `PLAN` commit SHA and AST inventory of frozen `test_*` functions, and `custos verify` SHALL permit adding new `test_*` functions after `PLAN` while rejecting deletion or modification of any frozen `test_*` function.
+
+#### Scenario: Adding a new counterexample test after PLAN succeeds
+- **WHEN** a commit between `PLAN` and `HEAD` adds a new `test_*` function to a frozen test file without altering existing frozen `test_*` functions
+- **THEN** `custos verify` SHALL pass the frozen-test check without requiring a new `PLAN`
+
+#### Scenario: Weakening or deleting a frozen test fails verification
+- **WHEN** a commit between `PLAN` and `HEAD` deletes or modifies the AST body of a frozen `test_*` function or adds `skip`/`xfail` to it
+- **THEN** `custos verify` SHALL exit with code `1` and emit error code `plan.frozen_test_modified`
+
+### Requirement: SHA-Bound Independent Review Verdict for R3+
+For changes at effective tier `R3` or higher, `custos verify` SHALL require a structured review verdict file whose `base_sha`, `reviewed_sha`, and `verdict` match the exact verified `BASE`, `HEAD`, and `"pass"`.
+
+#### Scenario: Stale review SHA is rejected
+- **WHEN** `custos verify` runs at tier `R3` with a `review.json` whose `reviewed_sha` does not match `HEAD`
+- **THEN** `custos verify` SHALL exit with code `1` and emit error code `review.sha_mismatch`
+
+### Requirement: Clean Checkout and OpenSpec Root Isolation
+All revision-bound commands (`tier`, `plan`, `verify`, `archive-check`, `evidence`) SHALL require a clean Git working tree and `custos doctor` SHALL reject an OpenSpec root resolved outside the active Git checkout.
+
+#### Scenario: Dirty working tree fails fast
+- **WHEN** `custos verify` or `custos evidence` is invoked with uncommitted modifications in the checkout
+- **THEN** the command SHALL exit with code `2` and emit error code `git.dirty_checkout`

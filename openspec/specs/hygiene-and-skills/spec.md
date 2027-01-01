@@ -1,0 +1,32 @@
+# hygiene-and-skills Specification
+
+## Purpose
+
+Enforce repository hygiene (public NumPy docstrings, forbidden-pattern leak scans, isolated wheel import, documentation examples, optional import-boundary checks) and manage versioned role skill pack synchronization.
+
+## Requirements
+
+### Requirement: Public NumPy Docstring and Pattern Hygiene
+`custos hygiene` SHALL verify via AST that public Python modules, classes, functions, and annotated dataclass fields include English NumPy-style docstrings when enabled, and SHALL scan tracked files against configured forbidden regular expressions.
+
+#### Scenario: Missing public docstring is reported
+- **WHEN** a public class or function in a configured source package lacks a docstring or omits a `Parameters`/`Attributes` section for non-self parameters
+- **THEN** `custos hygiene --docs` SHALL exit with code `1` and report the exact symbol path
+
+#### Scenario: Forbidden pattern match fails leak scan
+- **WHEN** a tracked file matches any pattern in `[tool.custos.hygiene].forbid_regex`
+- **THEN** `custos hygiene --leaks` SHALL exit with code `1` and report the matching file path
+
+### Requirement: Isolated Wheel and Documentation Example Verification
+`custos hygiene --wheel` and `custos hygiene --examples` SHALL verify that the built wheel imports cleanly in an isolated virtual environment without optional dependencies and that configured documentation code examples execute cleanly against the installed wheel.
+
+#### Scenario: Optional dependency imported at module top level fails wheel check
+- **WHEN** a package imports an undeclared optional dependency at top-level import time
+- **THEN** `custos hygiene --wheel` SHALL exit with code `1` and report the import failure
+
+### Requirement: Bundled Skill Pack Synchronization
+`custos skills sync` SHALL install or update the bundled role `SKILL.md` files into a target directory with a version manifest without overwriting unrelated project-local skills, and `custos doctor` SHALL report version drift between installed `custos` and synced skills.
+
+#### Scenario: Sync preserves project-local skills
+- **WHEN** `custos skills sync` runs against a target directory containing an unrelated local skill
+- **THEN** the bundled skills SHALL be updated and the unrelated local skill SHALL remain untouched
