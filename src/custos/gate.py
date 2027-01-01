@@ -505,6 +505,57 @@ def _run_test_runner(repo_root: Path, runner: str, python_exe: Path) -> tuple[bo
     return proc.returncode == 0, output
 
 
+def _run_stand_commands(
+    repo_root: Path,
+    commands: tuple[tuple[str, ...], ...],
+    python_exe: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute configured ``--stage stand`` commands with ``{python}`` substitution."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    py_str = str(python_exe)
+
+    for raw_cmd in commands:
+        cmd = [py_str if part == "{python}" else part for part in raw_cmd]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError as exc:
+            results.append({"command": cmd, "passed": False, "exit_code": EXIT_ERROR})
+            errors.append(
+                {
+                    "code": "stand.command_failed",
+                    "command": cmd,
+                    "message": f"Failed to execute stand command {cmd}: {exc}",
+                }
+            )
+            continue
+
+        passed = proc.returncode == 0
+        results.append({"command": cmd, "passed": passed, "exit_code": proc.returncode})
+        if not passed:
+            output = (proc.stdout + "\n" + proc.stderr).strip()
+            errors.append(
+                {
+                    "code": "stand.command_failed",
+                    "command": cmd,
+                    "exit_code": proc.returncode,
+                    "message": f"Stand command exited with code {proc.returncode}: {' '.join(cmd)}",
+                    "details": output[-1000:],
+                }
+            )
+    return results, errors
+
+
 def _verify_review_verdict(
     review_path: str | None,
     *,
@@ -765,6 +816,48 @@ def run_verify(
         errors.extend(review_errors)
         if review_doc is not None:
             checks["review_verdict"] = review_doc.get("verdict")
+
+    if stage == "stand":
+        if not config.stand_commands:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "stage": stage,
+                },
+                errors=(
+                    {
+                        "code": "stand.commands_unconfigured",
+                        "message": (
+                            "verify --stage stand requires [tool.custos].stand_commands "
+                            "in pyproject.toml."
+                        ),
+                    },
+                ),
+            )
+        python_exe, py_err = _resolve_runner_python(repo_root, config, override=runner_python)
+        if python_exe is None:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "stage": stage,
+                },
+                errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
+            )
+        stand_results, stand_errors = _run_stand_commands(
+            repo_root, config.stand_commands, python_exe
+        )
+        checks["stand"] = stand_results
+        errors.extend(stand_errors)
 
     data: dict[str, Any] = {
         "base_sha": base_sha,

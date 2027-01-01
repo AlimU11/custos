@@ -121,6 +121,8 @@ class CustosConfig:
         Test runner adapter name (``"pytest"`` or ``"unittest"``).
     runner_python : str or None
         Optional explicit Python interpreter path used by ``custos verify``.
+    stand_commands : tuple[tuple[str, ...], ...]
+        Ordered argv commands executed when running ``custos verify --stage stand``.
     openspec : bool
         Whether OpenSpec workflow integration is enabled.
     default_tier : str
@@ -137,6 +139,7 @@ class CustosConfig:
 
     runner: str = "pytest"
     runner_python: str | None = None
+    stand_commands: tuple[tuple[str, ...], ...] = ()
     openspec: bool = True
     default_tier: str = "R2"
     risk_floor: tuple[tuple[str, str], ...] = ()
@@ -270,6 +273,26 @@ def _as_str_tuple(raw: Any, *, field_name: str, default: tuple[str, ...]) -> tup
     return tuple(raw)
 
 
+def _as_command_list(raw: Any, *, field_name: str) -> tuple[tuple[str, ...], ...]:
+    """Validate and coerce an optional list of argv string lists from TOML."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ConfigError(f"[tool.custos] field '{field_name}' must be a list of argv lists.")
+    commands: list[tuple[str, ...]] = []
+    for entry in raw:
+        if (
+            not isinstance(entry, list)
+            or not entry
+            or not all(isinstance(part, str) and part for part in entry)
+        ):
+            raise ConfigError(
+                f"[tool.custos] field '{field_name}' entries must be non-empty lists of strings."
+            )
+        commands.append(tuple(entry))
+    return tuple(commands)
+
+
 def _as_bool(raw: Any, *, field_name: str, default: bool) -> bool:
     """Validate and coerce an optional boolean from TOML."""
     if raw is None:
@@ -328,6 +351,10 @@ def load_config(repo_root: Path) -> CustosConfig:
     ):
         raise ConfigError("[tool.custos].runner_python must be a non-empty string.")
     runner_python: str | None = runner_python_raw
+    stand_commands = _as_command_list(
+        custos_raw.get("stand_commands"),
+        field_name="stand_commands",
+    )
 
     openspec = _as_bool(custos_raw.get("openspec"), field_name="openspec", default=True)
 
@@ -419,6 +446,7 @@ def load_config(repo_root: Path) -> CustosConfig:
     return CustosConfig(
         runner=runner,
         runner_python=runner_python,
+        stand_commands=stand_commands,
         openspec=openspec,
         default_tier=default_tier,
         risk_floor=tuple(risk_floor_items),
