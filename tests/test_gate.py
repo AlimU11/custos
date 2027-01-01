@@ -678,3 +678,108 @@ def test_verify_pytest_rejects_skipped_or_uncollected_frozen_test(tmp_path: Path
         repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
     )
     assert pass_res.exit_code == EXIT_OK
+
+
+def test_verify_stage_stand_skips_local_tests_and_stage_all_runs_both_once(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            'default_tier = "R2"',
+            'default_tier = "R2"\nstand_commands = [["{python}", "-c", "print(99)"]]',
+        ),
+        encoding="utf-8",
+    )
+    (repo / "tests").mkdir()
+    failing_test = repo / "tests" / "test_local_only.py"
+    failing_test.write_text(
+        "import unittest\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_broken_local(self):\n"
+        "        self.assertEqual(1, 2)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "setup stand and failing local test")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "skills" / "demo").mkdir(parents=True)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "touch r1 skill")
+
+    cfg = load_config(repo)
+    # --stage stand must NOT execute the failing local test suite.
+    stand_res = run_verify(
+        repo,
+        cfg,
+        base=base,
+        stage="stand",
+        declared_tier="R1",
+        runner_python=sys.executable,
+    )
+    assert stand_res.exit_code == EXIT_OK
+    assert "local" not in stand_res.data["checks"]
+    assert "tests" not in stand_res.data["checks"]
+    assert stand_res.data["checks"]["stand"][0]["passed"] is True
+
+    # Fix local test and run --stage all at R3: runs local + stand once and clears stage:stand.
+    failing_test.write_text(
+        "import unittest\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_broken_local(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "fix local test")
+    base2 = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "tests" / "test_storage.py").write_text(
+        "import unittest\n\n"
+        "class TestStorage(unittest.TestCase):\n"
+        "    def test_frozen_storage(self):\n"
+        "        self.assertEqual(2, 2)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "plan storage test")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    assert (
+        run_plan(
+            repo,
+            cfg,
+            change="demo",
+            base=base2,
+            head=plan_sha,
+            profile="storage",
+            declared_tier="R3",
+        ).exit_code
+        == EXIT_OK
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "record acceptance")
+    head_sha = _git(repo, "rev-parse", "HEAD")
+
+    review = tmp_path / "review.json"
+    review.write_text(
+        json.dumps({"base_sha": base2, "reviewed_sha": head_sha, "verdict": "pass"}),
+        encoding="utf-8",
+    )
+
+    all_res = run_verify(
+        repo,
+        cfg,
+        change="demo",
+        base=base2,
+        frozen=plan_sha,
+        stage="all",
+        review_path=str(review),
+        runner_python=sys.executable,
+    )
+    assert all_res.exit_code == EXIT_OK
+    assert all_res.data["verification_scope"] == "stage:all"
+    assert all_res.data["remaining_obligations"] == ["mutate"]
+    assert all_res.data["checks"]["local"]["passed"] is True
+    assert all_res.data["checks"]["stand"][0]["passed"] is True
