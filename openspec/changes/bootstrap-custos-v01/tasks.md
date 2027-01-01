@@ -21,5 +21,5 @@
 - [x] 4.4 Add `tests/test_hygiene.py` and `tests/test_skills.py`.
 
 ## 5. Dogfooding and Release Readiness
-- [ ] 5.1 Run `ruff`, `ty`, `pytest`, and `custos` dogfooding (`doctor`, `hygiene`, `evidence`) against `custos` itself.
-- [ ] 5.2 Add minimal GitHub Actions CI workflow running tests, clean wheel install, and `custos` self-checks.
+- [x] 5.1 Run `ruff`, `ty`, `pytest`, and `custos` dogfooding (`doctor`, `hygiene`, `evidence`) against `custos` itself.
+- [x] 5.2 Add minimal GitHub Actions CI workflow running tests, clean wheel install, and `custos` self-checks.
