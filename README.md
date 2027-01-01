@@ -1,10 +1,15 @@
 # custos
 
-*Quis custodiet ipsos custodes?*
+*Quis custodiet ipsos custodes?* — **Trust the evidence. Verify the change.**
 
-`custos` is a lightweight, risk-tiered verification harness and portable role skill pack for spec-driven AI software engineering.
+`custos` provides **risk-based acceptance gates for AI-generated code**: freeze expectations before implementation, detect weakened test evidence via non-importing AST diffs, and verify that every required obligation passed for the exact Git revision.
 
-It keeps verification deterministic, token-efficient, and tamper-evident without introducing heavy databases or unnecessary ceremony on small changes.
+```diff
+- assert calculate_total(items) == 1250
++ assert calculate_total(items) >= 0
+```
+
+Same test count, same assertion count, same line coverage — `custos evidence` and `custos verify` flag the weakened assertion body directly from Git objects without importing candidate code.
 
 ## Core principles
 
@@ -113,7 +118,7 @@ Receipts are unsigned JSON reports bound to exact `base_sha`/`head_sha` pairs an
 
 ## Status
 
-Release `v0.2.2` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
+Release `v0.3.0` (`custos-legis`). All v0.3 capabilities — modular `_verification`/`_contracts`/`_adapters` internals, native `custos dual-run`, `acceptance.yaml` `schema_version: 2` with parameterized `frozen_instances` and 7-state applicability matrices, monotonic consumer-defined acceptance profiles, and pluggable Markdown example handlers — are implemented and specified under `openspec/specs/`.
 
 > **Note on pytest frozen-test granularity (`schema_version: 1` vs `2`):** `schema_version: 1` verifies full module path, class name, and test function identity (`tests/pkg/test_mod.py::test_fn`) so identically named tests in different modules never collide. Opt-in `schema_version: 2` (`custos plan --freeze-instances` or `[tool.custos].freeze_instances = true`) additionally freezes concrete parameterized pytest nodeids (including dynamic `pytest_generate_tests` instances) and supports OpenSpec `Requirement -> Scenario -> Applicability` matrices with 7-state evidence classification (`PASSED`, `FAILED`, `SKIPPED`, `NOT_COLLECTED`, `ENV_ERROR`, `UNSUPPORTED`, `NOT_APPLICABLE`).
 
