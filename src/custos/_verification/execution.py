@@ -1,0 +1,490 @@
+"""Stage execution (local tests, stand commands, and risk-gated verification)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from custos._adapters.pytest import check_frozen_tests_executed, run_pytest
+from custos._adapters.unittest import run_unittest
+from custos._git import (
+    GitError,
+    list_changed_files,
+    require_clean_checkout,
+    resolve_rev,
+)
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._verification.planning import check_frozen_tests, resolve_trusted_frozen_inventory
+from custos._verification.receipts import verify_review_verdict, write_receipt_file
+from custos.config import (
+    CustosConfig,
+    RiskDowngradeError,
+    resolve_effective_tier,
+    tier_rank,
+)
+from custos.evidence import run_evidence
+
+_TIER_R2_RANK = 2
+_TIER_R3_RANK = 3
+_TIER_R4_RANK = 4
+
+
+def resolve_runner_python(
+    repo_root: Path,
+    config: CustosConfig,
+    override: str | None = None,
+) -> tuple[Path | None, str | None]:
+    """Resolve the Python interpreter used to run target repository tests.
+
+    Preserves symlinks (via ``os.path.abspath`` rather than ``Path.resolve``)
+    so POSIX virtual environments locate ``pyvenv.cfg`` via ``argv[0]``.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    config : CustosConfig
+        Loaded ``custos`` configuration.
+    override : str or None, default=None
+        Optional CLI override path for the Python interpreter.
+
+    Returns
+    -------
+    tuple[Path | None, str | None]
+        ``(python_path, error_message)``.
+    """
+    explicit = override or config.runner_python
+    if explicit is not None:
+        candidate = Path(explicit)
+        if not candidate.is_absolute():
+            candidate = repo_root / candidate
+        normalized = Path(os.path.abspath(candidate))  # noqa: PTH100
+        if not normalized.is_file():
+            return None, f"Configured runner_python not found: {normalized}"
+        return normalized, None
+
+    for rel in (Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
+        venv_py = repo_root / rel
+        if venv_py.is_file():
+            return Path(os.path.abspath(venv_py)), None  # noqa: PTH100
+
+    return Path(os.path.abspath(sys.executable)), None  # noqa: PTH100
+
+
+def run_test_runner(
+    repo_root: Path,
+    runner: str,
+    python_exe: Path,
+) -> tuple[bool, str, list[tuple[str, str, str]] | None]:
+    """Execute the configured test runner subprocess (``pytest`` or ``unittest``).
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    runner : str
+        Configured runner name (``"pytest"`` or ``"unittest"``).
+    python_exe : Path
+        Resolved Python interpreter path.
+
+    Returns
+    -------
+    tuple[bool, str, list[tuple[str, str, str]] | None]
+        ``(passed, output, junit_outcomes)``.
+    """
+    if runner == "pytest":
+        passed, output, outcomes = run_pytest(repo_root, python_exe)
+        return passed, output, outcomes
+    passed, output = run_unittest(repo_root, python_exe)
+    return passed, output, None
+
+
+def run_stand_commands(
+    repo_root: Path,
+    commands: tuple[tuple[str, ...], ...],
+    python_exe: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute configured ``--stage stand`` commands with ``{python}`` substitution.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    commands : tuple[tuple[str, ...], ...]
+        Ordered argv commands configured under ``[tool.custos].stand_commands``.
+    python_exe : Path
+        Resolved Python interpreter path.
+
+    Returns
+    -------
+    tuple[list[dict[str, Any]], list[dict[str, Any]]]
+        ``(command_results, errors)``.
+    """
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    py_str = str(python_exe)
+
+    for raw_cmd in commands:
+        cmd = [py_str if part == "{python}" else part for part in raw_cmd]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError as exc:
+            results.append({"command": cmd, "passed": False, "exit_code": EXIT_ERROR})
+            errors.append(
+                {
+                    "code": "stand.command_failed",
+                    "command": cmd,
+                    "message": f"Failed to execute stand command {cmd}: {exc}",
+                }
+            )
+            continue
+
+        passed = proc.returncode == 0
+        results.append({"command": cmd, "passed": passed, "exit_code": proc.returncode})
+        if not passed:
+            output = (proc.stdout + "\n" + proc.stderr).strip()
+            errors.append(
+                {
+                    "code": "stand.command_failed",
+                    "command": cmd,
+                    "exit_code": proc.returncode,
+                    "message": f"Stand command exited with code {proc.returncode}: {' '.join(cmd)}",
+                    "details": output[-1000:],
+                }
+            )
+    return results, errors
+
+
+def run_verify(
+    repo_root: Path,
+    config: CustosConfig,
+    *,
+    change: str | None = None,
+    base: str,
+    head: str = "HEAD",
+    frozen: str | None = None,
+    stage: str = "local",
+    review_path: str | None = None,
+    declared_tier: str | None = None,
+    runner_python: str | None = None,
+    write_receipt: str | None = None,
+) -> CommandResult:
+    """Execute risk-tiered verification gates (``R0``-``R4``) across ``base..head``.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    config : CustosConfig
+        Loaded ``custos`` configuration.
+    change : str or None, default=None
+        Optional OpenSpec change name containing ``acceptance.yaml``.
+    base : str
+        Base Git revision.
+    head : str, default="HEAD"
+        Target Git revision.
+    frozen : str or None, default=None
+        Optional ``PLAN`` commit SHA overriding or supplying the frozen test baseline.
+    stage : str, default="local"
+        Verification stage (``"local"``, ``"stand"``, or ``"all"``).
+    review_path : str or None, default=None
+        Path to SHA-bound ``review.json`` required for ``R3+``.
+    declared_tier : str or None, default=None
+        Optional explicitly declared risk tier.
+    runner_python : str or None, default=None
+        Optional Python interpreter path overriding ``[tool.custos].runner_python``.
+    write_receipt : str or None, default=None
+        Optional file path where a SHA-bound JSON receipt will be written.
+
+    Returns
+    -------
+    CommandResult
+        Structured verification report with exit code ``0``, ``1``, or ``2``.
+    """
+    try:
+        require_clean_checkout(repo_root)
+        base_sha = resolve_rev(repo_root, base)
+        head_sha = resolve_rev(repo_root, head)
+        changed = list_changed_files(repo_root, base_sha, head_sha)
+    except GitError as exc:
+        return CommandResult(
+            command="verify",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={},
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    acceptance_doc: dict[str, Any] | None = None
+    if change is not None:
+        acc_path = repo_root / "openspec" / "changes" / change / "acceptance.yaml"
+        if acc_path.is_file():
+            try:
+                loaded = yaml.safe_load(acc_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    acceptance_doc = loaded
+            except (OSError, yaml.YAMLError) as exc:
+                return CommandResult(
+                    command="verify",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={},
+                    errors=({"code": "plan.acceptance_invalid", "message": str(exc)},),
+                )
+
+    effective_declared = declared_tier
+    if effective_declared is None and acceptance_doc is not None:
+        raw_tier = acceptance_doc.get("risk_tier")
+        if isinstance(raw_tier, str):
+            effective_declared = raw_tier
+
+    try:
+        effective_tier, floor_tier, _per_file = resolve_effective_tier(
+            changed, config, declared=effective_declared
+        )
+    except RiskDowngradeError as exc:
+        return CommandResult(
+            command="verify",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "floor_tier": exc.floor,
+                "declared_tier": exc.declared,
+            },
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    rank = tier_rank(effective_tier)
+    errors: list[dict[str, Any]] = []
+    checks: dict[str, Any] = {}
+    run_local = stage in ("local", "all")
+    run_stand = stage in ("stand", "all")
+    junit_outcomes: list[tuple[str, str, str]] | None = None
+
+    if rank >= 1:
+        ev_res = run_evidence(repo_root, config, base=base_sha, head=head_sha)
+        checks["evidence"] = ev_res.status
+        if ev_res.exit_code != EXIT_OK:
+            errors.extend(ev_res.errors)
+
+        if run_local:
+            python_exe, py_err = resolve_runner_python(repo_root, config, override=runner_python)
+            if python_exe is None:
+                return CommandResult(
+                    command="verify",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={
+                        "base_sha": base_sha,
+                        "head_sha": head_sha,
+                        "effective_tier": effective_tier,
+                    },
+                    errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
+                )
+
+            tests_ok, test_output, junit_outcomes = run_test_runner(
+                repo_root, config.runner, python_exe
+            )
+            local_report = {
+                "runner": config.runner,
+                "python": str(python_exe),
+                "passed": tests_ok,
+            }
+            checks["tests"] = local_report
+            checks["local"] = local_report
+            if not tests_ok:
+                errors.append(
+                    {
+                        "code": "tests.failed",
+                        "message": f"Test runner '{config.runner}' failed.",
+                        "details": test_output[-1000:],
+                    }
+                )
+
+    if rank >= _TIER_R2_RANK:
+        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+            resolve_trusted_frozen_inventory(
+                repo_root,
+                config,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                acceptance_doc=acceptance_doc,
+                frozen_arg=frozen,
+            )
+        )
+        if is_plan_tool_error:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                },
+                errors=tuple(plan_errors),
+            )
+        errors.extend(plan_errors)
+
+        if frozen_inventory is None:
+            errors.append(
+                {
+                    "code": "plan.acceptance_missing",
+                    "message": (
+                        "R2+ verification requires a frozen PLAN (acceptance.yaml or --frozen SHA)."
+                    ),
+                }
+            )
+        else:
+            frozen_count = sum(len(tests) for tests in frozen_inventory.values())
+            raw_reason = (
+                acceptance_doc.get("allow_empty_reason") if acceptance_doc is not None else None
+            )
+            has_empty_reason = isinstance(raw_reason, str) and bool(raw_reason.strip())
+            if frozen_count == 0 and not has_empty_reason:
+                errors.append(
+                    {
+                        "code": "plan.empty_frozen_tests",
+                        "message": (
+                            "R2+ verification requires at least one frozen test_* function "
+                            "(or an explicit allow_empty_reason in acceptance.yaml)."
+                        ),
+                    }
+                )
+            freeze_violations = check_frozen_tests(repo_root, head_sha, frozen_inventory)
+            checks["frozen_tests"] = "fail" if freeze_violations or plan_errors else "pass"
+            errors.extend(freeze_violations)
+            if junit_outcomes is not None and frozen_count > 0:
+                exec_violations = check_frozen_tests_executed(frozen_inventory, junit_outcomes)
+                checks["frozen_tests_executed"] = "fail" if exec_violations else "pass"
+                errors.extend(exec_violations)
+
+    if rank >= _TIER_R3_RANK:
+        review_doc, review_errors, is_tool_error = verify_review_verdict(
+            review_path, base_sha=base_sha, head_sha=head_sha
+        )
+        checks["review"] = "pass" if not review_errors else "fail"
+        if is_tool_error:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                },
+                errors=tuple(review_errors),
+            )
+        errors.extend(review_errors)
+        if review_doc is not None:
+            checks["review_verdict"] = review_doc.get("verdict")
+
+    if run_stand:
+        if not config.stand_commands:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "stage": stage,
+                },
+                errors=(
+                    {
+                        "code": "stand.commands_unconfigured",
+                        "message": (
+                            f"verify --stage {stage} requires [tool.custos].stand_commands "
+                            "in pyproject.toml."
+                        ),
+                    },
+                ),
+            )
+        python_exe, py_err = resolve_runner_python(repo_root, config, override=runner_python)
+        if python_exe is None:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "stage": stage,
+                },
+                errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
+            )
+        stand_results, stand_errors = run_stand_commands(
+            repo_root, config.stand_commands, python_exe
+        )
+        checks["stand"] = stand_results
+        errors.extend(stand_errors)
+
+    remaining_obligations: list[str] = []
+    if rank >= 1 and not run_local:
+        remaining_obligations.append("stage:local")
+    if rank >= _TIER_R3_RANK:
+        if not run_stand:
+            remaining_obligations.append("stage:stand")
+        remaining_obligations.append("mutate")
+    if rank >= _TIER_R4_RANK:
+        remaining_obligations.append("dual_run")
+
+    data: dict[str, Any] = {
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "floor_tier": floor_tier,
+        "effective_tier": effective_tier,
+        "stage": stage,
+        "verification_scope": f"stage:{stage}",
+        "remaining_obligations": remaining_obligations,
+        "dual_run_required": rank >= _TIER_R4_RANK,
+        "checks": checks,
+    }
+
+    if errors:
+        result = CommandResult(
+            command="verify",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data=data,
+            errors=tuple(errors),
+        )
+    else:
+        result = CommandResult(command="verify", status="pass", exit_code=EXIT_OK, data=data)
+
+    if write_receipt is not None:
+        write_receipt_file(
+            write_receipt,
+            {
+                "schema_version": 1,
+                "kind": "verify",
+                "stage": stage,
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "effective_tier": effective_tier,
+                "status": result.status,
+                "exit_code": result.exit_code,
+                "checks": checks,
+            },
+        )
+    return result

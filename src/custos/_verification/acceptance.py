@@ -1,0 +1,315 @@
+"""Unified SHA-bound change acceptance across R0-R4 obligations."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import yaml
+
+from custos._git import (
+    GitError,
+    list_changed_files,
+    require_clean_checkout,
+    resolve_rev,
+)
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._verification.planning import check_frozen_tests, resolve_trusted_frozen_inventory
+from custos._verification.receipts import collect_receipt_files, verify_review_verdict
+from custos.config import (
+    CustosConfig,
+    RiskDowngradeError,
+    resolve_effective_tier,
+    tier_rank,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+_TIER_R2_RANK = 2
+_TIER_R3_RANK = 3
+_TIER_R4_RANK = 4
+
+
+def run_accept(
+    repo_root: Path,
+    config: CustosConfig,
+    *,
+    change: str | None = None,
+    base: str,
+    head: str = "HEAD",
+    frozen: str | None = None,
+    review_path: str | None = None,
+    declared_tier: str | None = None,
+    receipt_paths: Sequence[str] = (),
+    receipt_dir: str | None = None,
+) -> CommandResult:
+    """Verify all SHA-bound obligations for a change across ``base..head`` and emit final verdict.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    config : CustosConfig
+        Loaded ``custos`` configuration.
+    change : str or None, default=None
+        Optional OpenSpec change name containing ``acceptance.yaml``.
+    base : str
+        Base Git revision.
+    head : str, default="HEAD"
+        Target Git revision.
+    frozen : str or None, default=None
+        Optional ``PLAN`` commit SHA for frozen test verification.
+    review_path : str or None, default=None
+        Path to SHA-bound ``review.json`` required for ``R3+``.
+    declared_tier : str or None, default=None
+        Optional explicitly declared risk tier.
+    receipt_paths : Sequence[str], default=()
+        Explicit paths to SHA-bound JSON stage receipts.
+    receipt_dir : str or None, default=None
+        Optional directory containing ``*.json`` stage receipts.
+
+    Returns
+    -------
+    CommandResult
+        Structured acceptance verdict with ``accepted: true|false`` and exit
+        code ``0``, ``1``, or ``2``.
+    """
+    try:
+        require_clean_checkout(repo_root)
+        base_sha = resolve_rev(repo_root, base)
+        head_sha = resolve_rev(repo_root, head)
+        changed = list_changed_files(repo_root, base_sha, head_sha)
+    except GitError as exc:
+        return CommandResult(
+            command="accept",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={},
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    acceptance_doc: dict[str, Any] | None = None
+    if change is not None:
+        acc_path = repo_root / "openspec" / "changes" / change / "acceptance.yaml"
+        if acc_path.is_file():
+            try:
+                loaded = yaml.safe_load(acc_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    acceptance_doc = loaded
+            except (OSError, yaml.YAMLError) as exc:
+                return CommandResult(
+                    command="accept",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={},
+                    errors=({"code": "plan.acceptance_invalid", "message": str(exc)},),
+                )
+
+    effective_declared = declared_tier
+    if effective_declared is None and acceptance_doc is not None:
+        raw_tier = acceptance_doc.get("risk_tier")
+        if isinstance(raw_tier, str):
+            effective_declared = raw_tier
+
+    try:
+        effective_tier, floor_tier, _per_file = resolve_effective_tier(
+            changed, config, declared=effective_declared
+        )
+    except RiskDowngradeError as exc:
+        return CommandResult(
+            command="accept",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "floor_tier": exc.floor,
+                "declared_tier": exc.declared,
+                "accepted": False,
+            },
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    rank = tier_rank(effective_tier)
+    errors: list[dict[str, Any]] = []
+    checks: dict[str, Any] = {}
+
+    if rank >= _TIER_R2_RANK:
+        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+            resolve_trusted_frozen_inventory(
+                repo_root,
+                config,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                acceptance_doc=acceptance_doc,
+                frozen_arg=frozen,
+            )
+        )
+        if is_plan_tool_error:
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "accepted": False,
+                },
+                errors=tuple(plan_errors),
+            )
+        errors.extend(plan_errors)
+        if frozen_inventory is None:
+            errors.append(
+                {
+                    "code": "plan.acceptance_missing",
+                    "message": (
+                        "R2+ acceptance requires a frozen PLAN (acceptance.yaml or --frozen SHA)."
+                    ),
+                }
+            )
+        else:
+            freeze_violations = check_frozen_tests(repo_root, head_sha, frozen_inventory)
+            checks["frozen_tests"] = "fail" if freeze_violations or plan_errors else "pass"
+            errors.extend(freeze_violations)
+
+    if rank >= _TIER_R3_RANK:
+        review_doc, review_errors, is_tool_error = verify_review_verdict(
+            review_path, base_sha=base_sha, head_sha=head_sha
+        )
+        checks["review"] = "pass" if not review_errors else "fail"
+        if is_tool_error:
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                    "accepted": False,
+                },
+                errors=tuple(review_errors),
+            )
+        errors.extend(review_errors)
+        if review_doc is not None:
+            checks["review_verdict"] = review_doc.get("verdict")
+
+    satisfied: set[str] = set()
+    for rpath in collect_receipt_files(receipt_paths, receipt_dir):
+        if not rpath.is_file():
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"receipt": str(rpath), "accepted": False},
+                errors=(
+                    {
+                        "code": "accept.receipt_missing",
+                        "message": f"Receipt file not found: {rpath}",
+                    },
+                ),
+            )
+        try:
+            doc = json.loads(rpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return CommandResult(
+                command="accept",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"receipt": str(rpath), "accepted": False},
+                errors=({"code": "accept.receipt_invalid", "message": str(exc)},),
+            )
+        if not isinstance(doc, dict):
+            errors.append(
+                {
+                    "code": "accept.receipt_invalid",
+                    "message": f"Receipt must be a JSON object: {rpath}",
+                }
+            )
+            continue
+
+        rcpt_head = doc.get("head_sha")
+        rcpt_base = doc.get("base_sha")
+        if rcpt_head != head_sha or (rcpt_base is not None and rcpt_base != base_sha):
+            errors.append(
+                {
+                    "code": "accept.receipt_sha_mismatch",
+                    "receipt": str(rpath),
+                    "message": (
+                        f"Receipt {rpath} SHA does not match BASE..HEAD "
+                        f"({base_sha[:8]}..{head_sha[:8]})."
+                    ),
+                }
+            )
+            continue
+
+        if doc.get("status") != "pass" or doc.get("exit_code") != EXIT_OK:
+            errors.append(
+                {
+                    "code": "accept.receipt_failed",
+                    "receipt": str(rpath),
+                    "message": f"Receipt {rpath} did not pass (status={doc.get('status')!r}).",
+                }
+            )
+            continue
+
+        kind = doc.get("kind")
+        if kind == "verify":
+            rcpt_stage = doc.get("stage")
+            if rcpt_stage == "local":
+                satisfied.add("stage:local")
+            elif rcpt_stage == "stand":
+                satisfied.add("stage:stand")
+            elif rcpt_stage == "all":
+                satisfied.add("stage:local")
+                satisfied.add("stage:stand")
+        elif kind == "mutate":
+            satisfied.add("mutate")
+        elif kind == "dual_run":
+            satisfied.add("dual_run")
+
+    required_obligations: list[str] = []
+    if rank >= 1:
+        required_obligations.append("stage:local")
+    if rank >= _TIER_R3_RANK:
+        required_obligations.extend(["stage:stand", "mutate"])
+    if rank >= _TIER_R4_RANK:
+        required_obligations.append("dual_run")
+
+    missing_obligations = [ob for ob in required_obligations if ob not in satisfied]
+    errors.extend(
+        {
+            "code": "accept.missing_obligation",
+            "obligation": ob,
+            "message": (
+                f"Missing passing SHA-bound receipt for required {effective_tier} "
+                f"obligation '{ob}'."
+            ),
+        }
+        for ob in missing_obligations
+    )
+
+    accepted = not errors
+    data: dict[str, Any] = {
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "floor_tier": floor_tier,
+        "effective_tier": effective_tier,
+        "accepted": accepted,
+        "required_obligations": required_obligations,
+        "satisfied_obligations": sorted(satisfied),
+        "missing_obligations": missing_obligations,
+        "checks": checks,
+    }
+    if not accepted:
+        return CommandResult(
+            command="accept",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data=data,
+            errors=tuple(errors),
+        )
+    return CommandResult(command="accept", status="pass", exit_code=EXIT_OK, data=data)

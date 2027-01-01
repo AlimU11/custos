@@ -42,6 +42,7 @@ custos tier --base BASE
 custos plan <change> --base BASE [--allow-empty-reason "..."]
 custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH]
 custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR]
+custos dual-run --base BASE --trusted-cmd CMD --candidate-cmd CMD [--scenario ARGS ...] [--allow-diff KEY:REASON ...] [--write-receipt PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json]
 custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
@@ -84,7 +85,7 @@ assert floor == "R0" and effective == "R1"
 
 ## Stage receipts and `R4` `dual_run` schema
 
-`custos verify --write-receipt PATH` and `custos mutate --write-receipt PATH` emit SHA-bound JSON receipts consumed by `custos accept`. For `R4` changes, `custos accept` also requires a `dual_run` receipt (emitted after verifying the change with the previous trusted harness version):
+`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, and `custos dual-run --write-receipt PATH` emit SHA-bound JSON receipts consumed by `custos accept`. For `R4` changes, `custos dual-run` runs a trusted reference CLI and a candidate CLI against the same clean revision and control scenarios (justifying expected bug-fix differences via `--allow-diff "<error_code_or_scenario>:<reason>"`) and writes a `dual_run` receipt:
 
 ```json
 {
@@ -93,7 +94,10 @@ assert floor == "R0" and effective == "R1"
   "base_sha": "<BASE commit SHA>",
   "head_sha": "<HEAD commit SHA>",
   "status": "pass",
-  "exit_code": 0
+  "exit_code": 0,
+  "trusted_version": "0.2.2",
+  "candidate_version": "0.3.0",
+  "scenarios": []
 }
 ```
 
