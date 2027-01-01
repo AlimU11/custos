@@ -687,22 +687,18 @@ def _check_frozen_tests_executed(
     violations: list[dict[str, Any]] = []
     for rel_path, frozen_tests in sorted(frozen_inventory.items()):
         mod_path = rel_path.removesuffix(".py").replace("/", ".")
-        mod_tail = mod_path.rsplit(".", 1)[-1]
         for test_name in sorted(frozen_tests):
             if "." in test_name:
                 cls_name, fn_name = test_name.split(".", 1)
                 exact_cls = f"{mod_path}.{cls_name}"
-                suffix_cls = f".{mod_tail}.{cls_name}"
             else:
                 fn_name = test_name
                 exact_cls = mod_path
-                suffix_cls = f".{mod_tail}"
 
             matched = [
                 outcome
                 for classname, base_name, outcome in junit_outcomes
-                if base_name == fn_name
-                and (classname in (exact_cls, mod_tail) or classname.endswith(suffix_cls))
+                if base_name == fn_name and classname == exact_cls
             ]
             if not matched:
                 violations.append(
@@ -746,6 +742,7 @@ def _run_test_runner(
                 "-q",
                 "-p",
                 "no:cacheprovider",
+                f"--rootdir={repo_root}",
                 f"--junitxml={junit_path}",
             ]
             proc = subprocess.run(

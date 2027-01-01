@@ -1053,6 +1053,9 @@ def test_verify_pytest_distinguishes_same_named_tests_across_modules(
 
     (repo / "tests" / "pg").mkdir(parents=True)
     (repo / "tests" / "ch").mkdir(parents=True)
+    (repo / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "tests" / "pg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "tests" / "ch" / "__init__.py").write_text("", encoding="utf-8")
     (repo / "tests" / "pg" / "test_metric.py").write_text(
         "def test_count():\n    assert 1 == 1\n",
         encoding="utf-8",
