@@ -28,6 +28,8 @@ from custos.schemas import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
@@ -1039,4 +1041,58 @@ def test_archive_check_verifies_delta_scenarios_preserved_in_main_specs(tmp_path
     _git(repo, "commit", "-m", "restore lost scenario in main spec")
 
     ok_res = run_archive_check(repo, cfg, archived="2027-01-01-demo", base=base)
+    assert ok_res.exit_code == EXIT_OK
+
+
+def test_verify_pytest_distinguishes_same_named_tests_across_modules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _init_project(tmp_path, runner="pytest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "tests" / "pg").mkdir(parents=True)
+    (repo / "tests" / "ch").mkdir(parents=True)
+    (repo / "tests" / "pg" / "test_metric.py").write_text(
+        "def test_count():\n    assert 1 == 1\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "ch" / "test_metric.py").write_text(
+        "def test_count():\n    assert 1 == 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "freeze same-named tests in pg and ch modules")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    cfg = load_config(repo)
+    assert (
+        run_plan(
+            repo, cfg, change="demo", base=base, head=plan_sha, profile="pure", declared_tier="R2"
+        ).exit_code
+        == EXIT_OK
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "record acceptance plan")
+
+    # Ignore tests/ch via PYTEST_ADDOPTS: tests/pg/test_metric.py::test_count must NOT
+    # satisfy tests/ch/test_metric.py::test_count.
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--ignore=tests/ch")
+    ignored_res = run_verify(
+        repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
+    )
+    assert ignored_res.exit_code == EXIT_FAIL
+    assert any(
+        err["code"] == "tests.frozen_not_executed"
+        and err.get("path") == "tests/ch/test_metric.py"
+        and err.get("test") == "test_count"
+        and err.get("outcome") == "not_collected"
+        for err in ignored_res.errors
+    )
+
+    # Without ignoring tests/ch, both modules execute and verification passes.
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    ok_res = run_verify(
+        repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
+    )
     assert ok_res.exit_code == EXIT_OK
