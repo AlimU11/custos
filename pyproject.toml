@@ -1,0 +1,63 @@
+[build-system]
+requires = ["uv_build>=0.6,<1"]
+build-backend = "uv_build"
+
+[project]
+name = "custos"
+version = "0.1.0.dev0"
+description = "Risk-tiered verification harness and role skill pack for spec-driven AI software engineering."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0,<7",
+]
+keywords = ["verification", "openspec", "testing", "ai-engineering", "ast", "mutation-testing"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.scripts]
+custos = "custos.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+    "ty>=0.0.1a1",
+]
+
+[tool.uv.build-backend]
+module-name = "custos"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.custos]
+runner = "pytest"
+openspec = true
+
+[tool.custos.risk_floor]
+"README.md" = "R0"
+"docs/**" = "R0"
+"skills/**" = "R1"
+"src/custos/**" = "R2"
+"src/custos/gate.py" = "R4"
+"src/custos/evidence.py" = "R4"
+".github/**" = "R4"
+"pyproject.toml" = "R4"
+
+[tool.custos.hygiene]
+docstrings = "numpy"
+wheel_import_check = true
+docs_examples = ["README.md"]
