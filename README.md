@@ -25,12 +25,21 @@ It keeps verification deterministic, token-efficient, and tamper-evident without
 | `R3` | Storage, migrations, locking, concurrency, optimizer, auth | `R2` + SHA-bound independent review verdict (`review.json`) + integration stage + targeted `mutate` |
 | `R4` | Harness config, CI, gate/validator changes | `R3` + dual-run with previous trusted version + negative self-test fixtures |
 
+## Installation
+
+```console
+uv tool install custos-legis
+# or: pip install custos-legis
+```
+
+The distribution is published on PyPI as `custos-legis`; the CLI command (`custos`), Python module (`import custos`), and configuration table (`[tool.custos]`) remain `custos`.
+
 ## CLI overview
 
 ```console
 custos doctor
 custos tier --base BASE
-custos plan <change> --base BASE
+custos plan <change> --base BASE [--allow-empty-reason "..."]
 custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand] [--review review.json] [--runner-python PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json]
@@ -74,7 +83,7 @@ assert floor == "R0" and effective == "R1"
 
 ## Status
 
-Release `v0.1.0`. Core v0.1 capabilities are implemented and specified under `openspec/specs/`.
+Release `v0.1.1` (`custos-legis`). Core v0.1 capabilities are implemented and specified under `openspec/specs/`.
 
 ## License
 

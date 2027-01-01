@@ -3,8 +3,8 @@ requires = ["uv_build>=0.6,<1"]
 build-backend = "uv_build"
 
 [project]
-name = "custos"
-version = "0.1.0"
+name = "custos-legis"
+version = "0.1.1"
 description = "Risk-tiered verification harness and role skill pack for spec-driven AI software engineering."
 readme = "README.md"
 license = "Apache-2.0"

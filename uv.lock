@@ -12,8 +12,8 @@ wheels = [
 ]
 
 [[package]]
-name = "custos"
-version = "0.1.0"
+name = "custos-legis"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },
