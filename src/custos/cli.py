@@ -8,10 +8,19 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
+from custos import __version__
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import ConfigError, CustosConfig, RiskDowngradeError, load_config
 from custos.evidence import run_evidence
-from custos.gate import run_accept, run_archive_check, run_doctor, run_plan, run_tier, run_verify
+from custos.gate import (
+    run_accept,
+    run_archive_check,
+    run_doctor,
+    run_dual_run,
+    run_plan,
+    run_tier,
+    run_verify,
+)
 from custos.hygiene import run_hygiene
 from custos.mutations import run_mutate
 from custos.skills import run_skills_status, run_skills_sync
@@ -58,6 +67,12 @@ def format_result(result: CommandResult, fmt: str = "json") -> str:
 def _add_common_flags(parser: argparse.ArgumentParser) -> None:
     """Attach shared ``--format`` and ``--repo`` flags to a parser."""
     parser.add_argument(
+        "--version",
+        action="version",
+        version=f"custos {__version__}",
+        help="Show the custos version and exit.",
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         choices=("json", "text"),
@@ -83,6 +98,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _CustosArgumentParser(
         prog="custos",
         description="Risk-tiered verification harness and role skill pack.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"custos {__version__}",
+        help="Show the custos version and exit.",
     )
     parser.add_argument(
         "--format",
@@ -196,6 +217,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_archive.add_argument("--head", default="HEAD", help="Target Git revision (default: HEAD).")
     p_archive.add_argument("--frozen", default=None, help="Frozen PLAN commit SHA.")
 
+    p_dual = subparsers.add_parser(
+        "dual-run",
+        help="Compare trusted vs candidate custos CLIs and emit an R4 dual_run receipt.",
+    )
+    _add_common_flags(p_dual)
+    p_dual.add_argument("--base", required=True, help="Base Git revision.")
+    p_dual.add_argument("--head", default="HEAD", help="Target Git revision (default: HEAD).")
+    p_dual.add_argument(
+        "--trusted-cmd",
+        required=True,
+        help="Command invoking the trusted reference custos CLI.",
+    )
+    p_dual.add_argument(
+        "--candidate-cmd",
+        required=True,
+        help="Command invoking the candidate custos CLI.",
+    )
+    p_dual.add_argument(
+        "--scenario",
+        dest="scenarios",
+        action="append",
+        default=[],
+        help="CLI arguments to execute on both CLIs (repeatable; defaults to 'doctor').",
+    )
+    p_dual.add_argument(
+        "--allow-diff",
+        dest="allow_diffs",
+        action="append",
+        default=[],
+        help="Justified divergence '<error_code_or_scenario>:<reason>' (repeatable).",
+    )
+    p_dual.add_argument(
+        "--write-receipt",
+        default=None,
+        help="Write a compact SHA-bound JSON dual_run receipt to PATH.",
+    )
+
     p_evidence = subparsers.add_parser("evidence", help="Run non-importing AST evidence review.")
     _add_common_flags(p_evidence)
     p_evidence.add_argument("--base", required=True, help="Base Git revision.")
@@ -303,6 +361,18 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             base=args.base,
             head=args.head,
             frozen=args.frozen,
+        )
+    if cmd == "dual-run":
+        return run_dual_run(
+            repo_root,
+            config,
+            base=args.base,
+            head=args.head,
+            trusted_cmd=args.trusted_cmd,
+            candidate_cmd=args.candidate_cmd,
+            scenarios=args.scenarios,
+            allow_diffs=args.allow_diffs,
+            write_receipt=args.write_receipt,
         )
     if cmd == "evidence":
         return run_evidence(
