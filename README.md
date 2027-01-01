@@ -82,9 +82,26 @@ effective, floor, _ = resolve_effective_tier(["docs/intro.md"], cfg, declared="R
 assert floor == "R0" and effective == "R1"
 ```
 
+## Stage receipts and `R4` `dual_run` schema
+
+`custos verify --write-receipt PATH` and `custos mutate --write-receipt PATH` emit SHA-bound JSON receipts consumed by `custos accept`. For `R4` changes, `custos accept` also requires a `dual_run` receipt (emitted after verifying the change with the previous trusted harness version):
+
+```json
+{
+  "schema_version": 1,
+  "kind": "dual_run",
+  "base_sha": "<BASE commit SHA>",
+  "head_sha": "<HEAD commit SHA>",
+  "status": "pass",
+  "exit_code": 0
+}
+```
+
+Receipts are unsigned JSON reports bound to exact `base_sha`/`head_sha` pairs and intended to be produced in CI or isolated verification stages; `custos accept` always re-verifies Git ancestry, risk floors, and frozen `PLAN` tests directly from Git objects.
+
 ## Status
 
-Release `v0.2.1` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
+Release `v0.2.2` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
 
 > **Note on pytest frozen-test granularity (`0.2.x`):** Frozen-test execution checks verify full module path, class name, and test function identity (`tests/pkg/test_mod.py::test_fn`) so identically named tests in different modules never collide. Enforcement currently operates at test-function granularity; per-parameterized-instance enforcement and applicability matrices are planned for `v0.3.0`.
 

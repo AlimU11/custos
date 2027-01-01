@@ -17,6 +17,7 @@ import yaml
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+from custos import __version__
 from custos._git import (
     GitError,
     is_ancestor,
@@ -25,6 +26,7 @@ from custos._git import (
     repo_toplevel,
     require_clean_checkout,
     resolve_rev,
+    run_git,
     show_file_at_rev,
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
@@ -45,6 +47,35 @@ _DELTA_SECTION_RE = re.compile(r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requir
 _TIER_R2_RANK = 2
 _TIER_R3_RANK = 3
 _TIER_R4_RANK = 4
+
+
+def _inspect_custos_runtime() -> dict[str, Any]:
+    """Return runtime provenance for the running ``custos`` installation without absolute paths."""
+    pkg_src = Path(__file__).resolve()
+    repo_candidate = pkg_src.parents[2] if len(pkg_src.parents) >= 3 else None  # noqa: PLR2004
+    if repo_candidate is not None and (repo_candidate / ".git").exists():
+        try:
+            short_sha = run_git(repo_candidate, "rev-parse", "--short=12", "HEAD").strip()
+            dirty = bool(run_git(repo_candidate, "status", "--porcelain").strip())
+        except GitError:
+            return {
+                "version": __version__,
+                "editable": True,
+                "git_sha": None,
+                "dirty": None,
+            }
+        return {
+            "version": __version__,
+            "editable": True,
+            "git_sha": short_sha or None,
+            "dirty": dirty,
+        }
+    return {
+        "version": __version__,
+        "editable": False,
+        "git_sha": None,
+        "dirty": None,
+    }
 
 
 def _find_nearest_openspec_dir(start: Path) -> Path | None:
@@ -150,6 +181,7 @@ def run_doctor(
         )
 
     data: dict[str, Any] = {
+        "custos": _inspect_custos_runtime(),
         "git_root": str(git_root),
         "runner": config.runner,
         "openspec": openspec_info,
@@ -1542,6 +1574,27 @@ def _extract_all_scenarios(spec_text: str) -> set[str]:
     }
 
 
+def _has_placeholder_purpose(spec_text: str) -> bool:
+    """Return True if a main OpenSpec specification has an empty or ``TBD`` Purpose section."""
+    in_purpose = False
+    purpose_lines: list[str] = []
+    for line in spec_text.splitlines():
+        stripped = line.strip()
+        if stripped == "## Purpose":
+            in_purpose = True
+            continue
+        if in_purpose and stripped.startswith("## "):
+            break
+        if in_purpose and stripped:
+            purpose_lines.append(stripped)
+    if not in_purpose:
+        return False
+    if not purpose_lines:
+        return True
+    first = purpose_lines[0].upper()
+    return first == "TBD" or first.startswith(("TBD ", "TBD-", "TBD:", "TBD."))
+
+
 def _check_archived_delta_scenarios(repo_root: Path, arch_path: Path) -> list[dict[str, Any]]:
     """Verify every ADDED/MODIFIED delta scenario exists in ``openspec/specs/``."""
     specs_dir = arch_path / "specs"
@@ -1566,7 +1619,19 @@ def _check_archived_delta_scenarios(repo_root: Path, arch_path: Path) -> list[di
                 }
             )
             continue
-        present = _extract_all_scenarios(main_spec.read_text(encoding="utf-8"))
+        main_text = main_spec.read_text(encoding="utf-8")
+        if _has_placeholder_purpose(main_text):
+            violations.append(
+                {
+                    "code": "archive.purpose_placeholder",
+                    "capability": rel_spec.parent.as_posix(),
+                    "message": (
+                        f"Main spec openspec/specs/{rel_spec.as_posix()} still contains an "
+                        "empty or TBD Purpose placeholder; fill it before strict validation."
+                    ),
+                }
+            )
+        present = _extract_all_scenarios(main_text)
         violations.extend(
             {
                 "code": "archive.scenario_lost",

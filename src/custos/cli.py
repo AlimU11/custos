@@ -154,7 +154,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_accept = subparsers.add_parser(
-        "accept", help="Verify all SHA-bound obligations and emit final acceptance verdict."
+        "accept",
+        help="Verify all SHA-bound obligations and emit final acceptance verdict.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Example R4 dual_run receipt JSON (exit_code 0 = pass, 1 = fail, 2 = error):\n"
+            "  {\n"
+            '    "schema_version": 1,\n'
+            '    "kind": "dual_run",\n'
+            '    "base_sha": "<40-or-64-char BASE commit SHA>",\n'
+            '    "head_sha": "<40-or-64-char HEAD commit SHA>",\n'
+            '    "status": "pass",\n'
+            '    "exit_code": 0\n'
+            "  }"
+        ),
     )
     _add_common_flags(p_accept)
     p_accept.add_argument("change", nargs="?", default=None, help="Optional OpenSpec change name.")
