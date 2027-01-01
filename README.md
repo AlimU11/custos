@@ -25,7 +25,7 @@ It keeps verification deterministic, token-efficient, and tamper-evident without
 | `R3` | Storage, migrations, locking, concurrency, optimizer, auth | `R2` + SHA-bound independent review verdict (`review.json`) + integration stage + targeted `mutate` |
 | `R4` | Harness config, CI, gate/validator changes | `R3` + dual-run with previous trusted version + negative self-test fixtures |
 
-## CLI overview (planned v0.1)
+## CLI overview
 
 ```console
 custos doctor
@@ -39,9 +39,19 @@ custos mutate [--suite NAME]
 custos skills sync [--target .agents/skills]
 ```
 
+## Quick Python example
+
+```python
+from custos.config import CustosConfig, resolve_effective_tier
+
+cfg = CustosConfig(risk_floor=(("docs/**", "R0"), ("src/gate.py", "R4")))
+effective, floor, _ = resolve_effective_tier(["docs/intro.md"], cfg, declared="R1")
+assert floor == "R0" and effective == "R1"
+```
+
 ## Status
 
-Pre-alpha (`0.1.0.dev0`). See `openspec/changes/bootstrap-custos-v01/` for the active v0.1 specification and plan.
+Pre-alpha (`0.1.0.dev0`). Core v0.1 capabilities are implemented and specified under `openspec/specs/`.
 
 ## License
 

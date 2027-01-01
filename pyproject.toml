@@ -16,13 +16,17 @@ keywords = ["verification", "openspec", "testing", "ai-engineering", "ast", "mut
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
 ]
+
+[project.urls]
+Homepage = "https://github.com/AlimU11/custos"
+Repository = "https://github.com/AlimU11/custos"
+Issues = "https://github.com/AlimU11/custos/issues"
 
 [project.scripts]
 custos = "custos.cli:main"
