@@ -192,6 +192,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync = skills_sub.add_parser("sync", help="Sync bundled SKILL.md files to target directory.")
     _add_common_flags(p_sync)
     p_sync.add_argument("--target", default=None, help="Target skills directory.")
+    p_sync.add_argument(
+        "--force",
+        action="store_true",
+        help="Rewrite all bundled skill files and manifest even when contents match.",
+    )
     p_status = skills_sub.add_parser("status", help="Inspect skill pack sync status and drift.")
     _add_common_flags(p_status)
     p_status.add_argument("--target", default=None, help="Target skills directory.")
@@ -262,7 +267,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
     if cmd == "skills":
         target = args.target or config.skills_target
         if args.skills_action == "sync":
-            return run_skills_sync(repo_root, target=target)
+            return run_skills_sync(repo_root, target=target, force=args.force)
         return run_skills_status(repo_root, target=target)
 
     return CommandResult(

@@ -7,8 +7,8 @@
 
 ## 2. Skill Content Drift vs. Version Drift
 
-- [ ] 2.1 Freeze independent tests in `tests/test_skills.py` and `tests/test_gate.py` covering CLI version bump with identical skill contents (`status == "version_behind"`, `content_drift is False`, `version_drift is True`, `doctor` and `skills status` exit `0`), modified/missing skill content (`content_drift is True`, exit `1`, `skills.drift_detected`), and idempotent `skills sync` (skips rewriting manifest when content matches unless `--force` is passed); verify tests fail before implementation.
-- [ ] 2.2 Implement `content_drift`/`version_drift` separation and `--force` sync flag in `src/custos/skills.py` and `src/custos/cli.py`, update `README.md`, and verify `pytest tests/test_skills.py tests/test_gate.py` passes.
+- [x] 2.1 Freeze independent tests in `tests/test_skills.py` and `tests/test_gate.py` covering CLI version bump with identical skill contents (`status == "version_behind"`, `content_drift is False`, `version_drift is True`, `doctor` and `skills status` exit `0`), modified/missing skill content (`content_drift is True`, exit `1`, `skills.drift_detected`), and idempotent `skills sync` (skips rewriting manifest when content matches unless `--force` is passed); verify tests fail before implementation.
+- [x] 2.2 Implement `content_drift`/`version_drift` separation and `--force` sync flag in `src/custos/skills.py` and `src/custos/cli.py`, update `README.md`, and verify `pytest tests/test_skills.py tests/test_gate.py` passes.
 
 ## 3. SHA-Bound Stage Receipts and `custos accept`
 

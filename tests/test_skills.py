@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 
 from custos import __version__
-
 from custos.cli import EXIT_FAIL, EXIT_OK
 from custos.config import load_config
 from custos.gate import run_doctor
@@ -107,7 +106,10 @@ def test_skills_version_mismatch_without_content_drift_passes_status_and_doctor(
     manifest_path = repo / ".agents" / "skills" / ".custos-skills-manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["custos_version"] = "0.0.1"
-    manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     info = inspect_skills_status(repo, target=".agents/skills")
     assert info["status"] == "version_behind"

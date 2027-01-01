@@ -45,7 +45,7 @@ custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json]
 custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
 custos mutate [--suite NAME]
-custos skills sync [--target .agents/skills]
+custos skills sync [--target .agents/skills] [--force]
 ```
 
 ## Configuration (`pyproject.toml`)
