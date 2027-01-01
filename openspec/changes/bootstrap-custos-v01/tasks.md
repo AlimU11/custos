@@ -15,10 +15,10 @@
 - [x] 3.3 Add Stage-0 self-tests in `tests/test_gate.py` using isolated temporary Git repositories for parent-root rejection, risk downgrade, frozen-test weakening, stale `review.json`, and dirty checkouts.
 
 ## 4. Hygiene Checks and Bundled Skill Pack
-- [ ] 4.1 Implement `src/custos/hygiene.py` for public NumPy docstring AST checks, forbidden-regex leak scanning, isolated wheel import checks, documentation example execution, and opt-in `tach` subprocess adapter.
-- [ ] 4.2 Author the 8 concise, tool-agnostic role skills under `skills/<name>/SKILL.md` (`architecture-audit`, `api-design`, `api-audit`, `change-workflow`, `systematic-debugging`, `spec-compliance`, `code-review`, `release-audit`).
-- [ ] 4.3 Implement `src/custos/skills.py` (`skills sync`, `skills status`) with manifest tracking and wire drift checks into `custos doctor`.
-- [ ] 4.4 Add `tests/test_hygiene.py` and `tests/test_skills.py`.
+- [x] 4.1 Implement `src/custos/hygiene.py` for public NumPy docstring AST checks, forbidden-regex leak scanning, isolated wheel import checks, documentation example execution, and opt-in `tach` subprocess adapter.
+- [x] 4.2 Author the 8 concise, tool-agnostic role skills under `skills/<name>/SKILL.md` (`architecture-audit`, `api-design`, `api-audit`, `change-workflow`, `systematic-debugging`, `spec-compliance`, `code-review`, `release-audit`).
+- [x] 4.3 Implement `src/custos/skills.py` (`skills sync`, `skills status`) with manifest tracking and wire drift checks into `custos doctor`.
+- [x] 4.4 Add `tests/test_hygiene.py` and `tests/test_skills.py`.
 
 ## 5. Dogfooding and Release Readiness
 - [ ] 5.1 Run `ruff`, `ty`, `pytest`, and `custos` dogfooding (`doctor`, `hygiene`, `evidence`) against `custos` itself.

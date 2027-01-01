@@ -1,0 +1,615 @@
+"""Package and documentation hygiene checks (docstrings, leaks, wheel, examples, tach)."""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from custos._git import GitError, list_tracked_files
+from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos.config import CustosConfig
+
+_PARAMS_SECTION_RE = re.compile(r"(?m)^\s*Parameters\s*\r?\n\s*-{3,}\s*$")
+_ATTRS_SECTION_RE = re.compile(r"(?m)^\s*Attributes\s*\r?\n\s*-{3,}\s*$")
+_PY_FENCE_RE = re.compile(r"```python\s*\r?\n(.*?)```", re.DOTALL)
+
+
+def _is_dataclass(node: ast.ClassDef) -> bool:
+    """Return True if a class definition carries a ``@dataclass`` decorator."""
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Name) and target.id == "dataclass":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "dataclass":
+            return True
+    return False
+
+
+def _non_self_params(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    """Return parameter names excluding ``self`` and ``cls``."""
+    names: list[str] = []
+    for arg in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs):
+        if arg.arg not in {"self", "cls"}:
+            names.append(arg.arg)
+    if func.args.vararg is not None:
+        names.append(func.args.vararg.arg)
+    if func.args.kwarg is not None:
+        names.append(func.args.kwarg.arg)
+    return names
+
+
+def _check_function_docstring(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    symbol: str,
+    rel_path: str,
+) -> list[dict[str, Any]]:
+    """Validate NumPy docstring presence and ``Parameters`` section for one function."""
+    violations: list[dict[str, Any]] = []
+    doc = ast.get_docstring(node)
+    if not doc or not doc.strip():
+        violations.append(
+            {
+                "code": "hygiene.docstring_missing",
+                "symbol": symbol,
+                "path": rel_path,
+                "message": f"Public symbol '{symbol}' in {rel_path} is missing a docstring.",
+            }
+        )
+        return violations
+
+    params = _non_self_params(node)
+    if params and not _PARAMS_SECTION_RE.search(doc):
+        violations.append(
+            {
+                "code": "hygiene.docstring_section_missing",
+                "symbol": symbol,
+                "path": rel_path,
+                "message": (
+                    f"Public symbol '{symbol}' in {rel_path} has parameters {params} "
+                    "but is missing a NumPy 'Parameters' section."
+                ),
+            }
+        )
+    return violations
+
+
+def check_numpy_docstrings(
+    repo_root: Path,
+    source_paths: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Verify public modules, classes, dataclass fields, and functions have NumPy docstrings.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target repository root directory.
+    source_paths : Sequence[str]
+        Relative source directories to scan recursively for ``.py`` files.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        List of violation dictionaries; empty when all public symbols comply.
+    """
+    violations: list[dict[str, Any]] = []
+    for sp in source_paths:
+        base = repo_root / sp
+        if not base.exists():
+            continue
+        py_files = [base] if base.is_file() else sorted(base.rglob("*.py"))
+        for py_file in py_files:
+            if py_file.stem.startswith("_") and py_file.name != "__init__.py":
+                continue
+            rel_path = py_file.relative_to(repo_root).as_posix()
+            mod_name = py_file.stem if py_file.name != "__init__.py" else py_file.parent.name
+            try:
+                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=rel_path)
+            except SyntaxError as exc:
+                violations.append(
+                    {
+                        "code": "hygiene.syntax_error",
+                        "symbol": mod_name,
+                        "path": rel_path,
+                        "message": f"SyntaxError while parsing {rel_path}: {exc}",
+                    }
+                )
+                continue
+
+            mod_doc = ast.get_docstring(tree)
+            if not mod_doc or not mod_doc.strip():
+                violations.append(
+                    {
+                        "code": "hygiene.docstring_missing",
+                        "symbol": mod_name,
+                        "path": rel_path,
+                        "message": f"Public module '{mod_name}' ({rel_path}) is missing a docstring.",
+                    }
+                )
+
+            for stmt in tree.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if stmt.name.startswith("_"):
+                        continue
+                    violations.extend(
+                        _check_function_docstring(stmt, f"{mod_name}.{stmt.name}", rel_path)
+                    )
+                elif isinstance(stmt, ast.ClassDef):
+                    if stmt.name.startswith("_"):
+                        continue
+                    cls_symbol = f"{mod_name}.{stmt.name}"
+                    cls_doc = ast.get_docstring(stmt)
+                    if not cls_doc or not cls_doc.strip():
+                        violations.append(
+                            {
+                                "code": "hygiene.docstring_missing",
+                                "symbol": cls_symbol,
+                                "path": rel_path,
+                                "message": f"Public class '{cls_symbol}' in {rel_path} is missing a docstring.",
+                            }
+                        )
+                    elif _is_dataclass(stmt):
+                        public_fields = [
+                            item.target.id
+                            for item in stmt.body
+                            if isinstance(item, ast.AnnAssign)
+                            and isinstance(item.target, ast.Name)
+                            and not item.target.id.startswith("_")
+                        ]
+                        if public_fields and not _ATTRS_SECTION_RE.search(cls_doc):
+                            violations.append(
+                                {
+                                    "code": "hygiene.docstring_section_missing",
+                                    "symbol": cls_symbol,
+                                    "path": rel_path,
+                                    "message": (
+                                        f"Dataclass '{cls_symbol}' in {rel_path} has fields "
+                                        f"{public_fields} but lacks a NumPy 'Attributes' section."
+                                    ),
+                                }
+                            )
+
+                    for item in stmt.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            if item.name.startswith("_"):
+                                continue
+                            violations.extend(
+                                _check_function_docstring(
+                                    item, f"{cls_symbol}.{item.name}", rel_path
+                                )
+                            )
+    return violations
+
+
+def check_forbidden_patterns(
+    repo_root: Path,
+    patterns: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Scan tracked repository files against forbidden regular expressions.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target repository root directory.
+    patterns : Sequence[str]
+        Regular expression strings disallowed in tracked text files.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        List of leak violation dictionaries; empty when no file matches.
+    """
+    if not patterns:
+        return []
+    compiled = [(pat, re.compile(pat)) for pat in patterns]
+
+    try:
+        rel_files = list_tracked_files(repo_root)
+    except GitError:
+        rel_files = sorted(
+            p.relative_to(repo_root).as_posix()
+            for p in repo_root.rglob("*")
+            if p.is_file() and ".git" not in p.parts
+        )
+
+    violations: list[dict[str, Any]] = []
+    for rel_path in rel_files:
+        file_path = repo_root / rel_path
+        if not file_path.is_file():
+            continue
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for pat_str, regex in compiled:
+            if regex.search(content):
+                violations.append(
+                    {
+                        "code": "hygiene.forbidden_pattern",
+                        "path": rel_path,
+                        "pattern": pat_str,
+                        "message": f"Forbidden pattern {pat_str!r} matched in {rel_path}.",
+                    }
+                )
+    return violations
+
+
+def _detect_package_import_name(repo_root: Path) -> str:
+    """Resolve the top-level importable package name from ``pyproject.toml``."""
+    pyproject = repo_root / "pyproject.toml"
+    if not pyproject.is_file():
+        return repo_root.name.replace("-", "_")
+    doc = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    uv_mod = doc.get("tool", {}).get("uv", {}).get("build-backend", {}).get("module-name")
+    if isinstance(uv_mod, str) and uv_mod:
+        return uv_mod
+    proj_name = doc.get("project", {}).get("name")
+    if isinstance(proj_name, str) and proj_name:
+        return proj_name.replace("-", "_")
+    return repo_root.name.replace("-", "_")
+
+
+def _venv_python(venv_dir: Path) -> Path:
+    """Return the Python executable path inside a virtual environment."""
+    win_py = venv_dir / "Scripts" / "python.exe"
+    if win_py.exists():
+        return win_py
+    return venv_dir / "bin" / "python"
+
+
+def check_wheel_import(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
+    """Build a wheel and verify top-level import inside an isolated virtual environment.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target repository root directory containing ``pyproject.toml``.
+
+    Returns
+    -------
+    tuple[list[dict[str, Any]], bool]
+        A pair ``(violations, is_tool_error)``.
+    """
+    uv_bin = shutil.which("uv")
+    if uv_bin is None:
+        return (
+            [
+                {
+                    "code": "hygiene.uv_unavailable",
+                    "message": "Isolated wheel check requires 'uv' on PATH.",
+                }
+            ],
+            True,
+        )
+
+    pkg_name = _detect_package_import_name(repo_root)
+    with tempfile.TemporaryDirectory(prefix="custos-wheel-") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        dist_dir = tmp_path / "dist"
+        venv_dir = tmp_path / "venv"
+
+        build = subprocess.run(
+            [uv_bin, "build", "--wheel", "--offline", "--out-dir", str(dist_dir)],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if build.returncode != 0:
+            build = subprocess.run(
+                [uv_bin, "build", "--wheel", "--out-dir", str(dist_dir)],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        if build.returncode != 0:
+            return (
+                [
+                    {
+                        "code": "hygiene.wheel_build_failed",
+                        "message": f"Wheel build failed: {(build.stderr or build.stdout).strip()}",
+                    }
+                ],
+                False,
+            )
+
+        wheels = sorted(dist_dir.glob("*.whl"))
+        if not wheels:
+            return (
+                [
+                    {
+                        "code": "hygiene.wheel_build_failed",
+                        "message": "No .whl artifact produced by uv build.",
+                    }
+                ],
+                False,
+            )
+
+        venv_proc = subprocess.run(
+            [uv_bin, "venv", str(venv_dir)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if venv_proc.returncode != 0:
+            return (
+                [
+                    {
+                        "code": "hygiene.wheel_env_failed",
+                        "message": f"Failed to create isolated venv: {venv_proc.stderr.strip()}",
+                    }
+                ],
+                True,
+            )
+
+        vpy = _venv_python(venv_dir)
+        install = subprocess.run(
+            [uv_bin, "pip", "install", "--offline", "--python", str(vpy), str(wheels[0])],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if install.returncode != 0:
+            install = subprocess.run(
+                [uv_bin, "pip", "install", "--python", str(vpy), str(wheels[0])],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        if install.returncode != 0:
+            return (
+                [
+                    {
+                        "code": "hygiene.wheel_install_failed",
+                        "message": f"Wheel install failed: {(install.stderr or install.stdout).strip()}",
+                    }
+                ],
+                False,
+            )
+
+        imp = subprocess.run(
+            [str(vpy), "-I", "-c", f"import {pkg_name}"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if imp.returncode != 0:
+            return (
+                [
+                    {
+                        "code": "hygiene.wheel_import_failed",
+                        "message": (
+                            f"Importing '{pkg_name}' from isolated wheel failed: "
+                            f"{(imp.stderr or imp.stdout).strip()}"
+                        ),
+                    }
+                ],
+                False,
+            )
+
+    return [], False
+
+
+def check_docs_examples(
+    repo_root: Path,
+    doc_files: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Execute fenced ``python`` code blocks from configured Markdown documents.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target repository root directory.
+    doc_files : Sequence[str]
+        Relative paths to Markdown files to scan for ``python`` code blocks.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        List of execution failure dictionaries; empty when all examples pass.
+    """
+    violations: list[dict[str, Any]] = []
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+    for rel_doc in doc_files:
+        doc_path = repo_root / rel_doc
+        if not doc_path.is_file():
+            violations.append(
+                {
+                    "code": "hygiene.docs_missing",
+                    "path": rel_doc,
+                    "message": f"Configured documentation file not found: {rel_doc}",
+                }
+            )
+            continue
+
+        content = doc_path.read_text(encoding="utf-8")
+        for idx, code in enumerate(_PY_FENCE_RE.findall(content), start=1):
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if proc.returncode != 0:
+                violations.append(
+                    {
+                        "code": "hygiene.docs_example_failed",
+                        "path": rel_doc,
+                        "block_index": idx,
+                        "message": (
+                            f"Python example #{idx} in {rel_doc} failed: "
+                            f"{(proc.stderr or proc.stdout).strip()}"
+                        ),
+                    }
+                )
+    return violations
+
+
+def check_import_boundaries(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
+    """Invoke the optional ``tach`` subprocess adapter for import-boundary checks.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target repository root directory.
+
+    Returns
+    -------
+    tuple[list[dict[str, Any]], bool]
+        A pair ``(violations, is_tool_error)`` where ``is_tool_error`` is ``True``
+        if ``tach`` is not installed.
+    """
+    tach_bin = shutil.which("tach")
+    if tach_bin is None:
+        return (
+            [
+                {
+                    "code": "hygiene.tach_unavailable",
+                    "message": "Optional import-boundary tool 'tach' is not installed on PATH.",
+                }
+            ],
+            True,
+        )
+
+    proc = subprocess.run(
+        [tach_bin, "check"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        return (
+            [
+                {
+                    "code": "hygiene.import_boundaries_failed",
+                    "message": (proc.stderr or proc.stdout).strip() or "tach check failed.",
+                }
+            ],
+            False,
+        )
+    return [], False
+
+
+def run_hygiene(
+    repo_root: Path,
+    config: CustosConfig,
+    *,
+    docs: bool = False,
+    leaks: bool = False,
+    wheel: bool = False,
+    examples: bool = False,
+    imports: bool = False,
+) -> CommandResult:
+    """Run selected or configured ``custos hygiene`` checks.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target repository root directory.
+    config : CustosConfig
+        Loaded ``custos`` configuration.
+    docs : bool, default=False
+        Run public NumPy docstring AST verification.
+    leaks : bool, default=False
+        Run forbidden-regex leak scan on tracked files.
+    wheel : bool, default=False
+        Run isolated wheel build and import verification.
+    examples : bool, default=False
+        Execute fenced Python code blocks in configured documentation files.
+    imports : bool, default=False
+        Invoke the optional ``tach`` import-boundary adapter.
+
+    Returns
+    -------
+    CommandResult
+        Structured hygiene report with exit code ``0``, ``1``, or ``2``.
+    """
+    explicit = any((docs, leaks, wheel, examples, imports))
+    run_docs = docs if explicit else (config.hygiene.docstrings == "numpy")
+    run_leaks = leaks if explicit else bool(config.hygiene.forbid_regex)
+    run_wheel = wheel if explicit else config.hygiene.wheel_import_check
+    run_examples = examples if explicit else bool(config.hygiene.docs_examples)
+    run_imports = imports if explicit else config.hygiene.import_boundaries
+
+    checks: dict[str, Any] = {}
+    errors: list[dict[str, Any]] = []
+    has_tool_error = False
+
+    if run_docs:
+        doc_errors = check_numpy_docstrings(repo_root, config.hygiene.source_paths)
+        checks["docs"] = "pass" if not doc_errors else "fail"
+        errors.extend(doc_errors)
+
+    if run_leaks:
+        leak_errors = check_forbidden_patterns(repo_root, config.hygiene.forbid_regex)
+        checks["leaks"] = "pass" if not leak_errors else "fail"
+        errors.extend(leak_errors)
+
+    if run_wheel:
+        wheel_errors, wheel_tool_err = check_wheel_import(repo_root)
+        checks["wheel"] = "pass" if not wheel_errors else "fail"
+        errors.extend(wheel_errors)
+        has_tool_error = has_tool_error or wheel_tool_err
+
+    if run_examples:
+        ex_errors = check_docs_examples(repo_root, config.hygiene.docs_examples)
+        checks["examples"] = "pass" if not ex_errors else "fail"
+        errors.extend(ex_errors)
+
+    if run_imports:
+        imp_errors, imp_tool_err = check_import_boundaries(repo_root)
+        checks["imports"] = "pass" if not imp_errors else "fail"
+        errors.extend(imp_errors)
+        has_tool_error = has_tool_error or imp_tool_err
+
+    data = {"checks": checks, "violation_count": len(errors)}
+    if has_tool_error:
+        return CommandResult(
+            command="hygiene",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data=data,
+            errors=tuple(errors),
+        )
+    if errors:
+        return CommandResult(
+            command="hygiene",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data=data,
+            errors=tuple(errors),
+        )
+    return CommandResult(command="hygiene", status="pass", exit_code=EXIT_OK, data=data)
