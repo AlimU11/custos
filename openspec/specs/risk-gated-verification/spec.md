@@ -28,6 +28,18 @@ For changes at effective tier `R2` or higher, `custos plan` SHALL record the `PL
 - **WHEN** a commit between `PLAN` and `HEAD` deletes or modifies the AST body of a frozen `test_*` function or adds `skip`/`xfail` to it
 - **THEN** `custos verify` SHALL exit with code `1` and emit error code `plan.frozen_test_modified`
 
+#### Scenario: Tampered acceptance.yaml or broken BASE-PLAN-HEAD ancestry is rejected
+- **WHEN** `acceptance.yaml` does not match the Git objects at `PLAN`, or `BASE -> PLAN -> HEAD` Git ancestry does not hold
+- **THEN** `custos verify` and `custos archive-check` SHALL reconstruct frozen tests from Git objects at `PLAN`, exit with code `1`, and emit `plan.acceptance_tampered` or `plan.invalid_ancestry`
+
+#### Scenario: Empty frozen test plan at R2+ requires explicit justification
+- **WHEN** `custos plan` or `custos verify` runs at tier `R2+` with zero frozen `test_*` functions and no explicit `--allow-empty-reason`
+- **THEN** the command SHALL exit with code `1` and emit error code `plan.empty_frozen_tests`
+
+#### Scenario: Runtime skipped or uncollected frozen pytest tests fail verification
+- **WHEN** `custos verify` runs with `runner = "pytest"` at tier `R2+` and a frozen `test_*` is skipped or deselected at runtime
+- **THEN** `custos verify` SHALL exit with code `1` and emit error code `tests.frozen_not_executed`
+
 ### Requirement: SHA-Bound Independent Review Verdict for R3+
 For changes at effective tier `R3` or higher, `custos verify` SHALL require a structured review verdict file whose `base_sha`, `reviewed_sha`, and `verdict` match the exact verified `BASE`, `HEAD`, and `"pass"`.
 

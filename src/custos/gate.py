@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ import yaml
 
 from custos._git import (
     GitError,
+    is_ancestor,
     list_changed_files,
     list_changed_status,
     repo_toplevel,
@@ -269,6 +272,7 @@ def run_plan(
     head: str = "HEAD",
     profile: str = "pure",
     declared_tier: str | None = None,
+    allow_empty_reason: str | None = None,
 ) -> CommandResult:
     """Freeze independent expectations and test AST inventory into ``acceptance.yaml``.
 
@@ -288,17 +292,34 @@ def run_plan(
         Acceptance profile template (``pure``, ``io``, ``storage``, ``optimizer``, ``cli``).
     declared_tier : str or None, default=None
         Optional explicitly declared risk tier (must be ``>= floor``).
+    allow_empty_reason : str or None, default=None
+        Optional explicit justification permitting an empty frozen test set at ``R2+``.
 
     Returns
     -------
     CommandResult
-        Structured plan summary with exit code ``0``, ``1`` (downgrade), or
-        ``2`` (dirty checkout / missing change).
+        Structured plan summary with exit code ``0``, ``1`` (downgrade or empty
+        frozen tests), or ``2`` (dirty checkout / missing change).
     """
     try:
         require_clean_checkout(repo_root)
         base_sha = resolve_rev(repo_root, base)
         plan_sha = resolve_rev(repo_root, head)
+        if not is_ancestor(repo_root, base_sha, plan_sha):
+            return CommandResult(
+                command="plan",
+                status="fail",
+                exit_code=EXIT_FAIL,
+                data={"base_sha": base_sha, "plan_sha": plan_sha},
+                errors=(
+                    {
+                        "code": "plan.invalid_ancestry",
+                        "message": (
+                            f"BASE ({base_sha[:8]}) is not an ancestor of PLAN ({plan_sha[:8]})."
+                        ),
+                    },
+                ),
+            )
         changed = list_changed_files(repo_root, base_sha, plan_sha)
     except GitError as exc:
         return CommandResult(
@@ -360,6 +381,33 @@ def run_plan(
             errors=({"code": "plan.freeze_failed", "message": str(exc)},),
         )
 
+    frozen_count = sum(len(tests) for tests in frozen_inventory.values())
+    trimmed_reason = allow_empty_reason.strip() if allow_empty_reason else ""
+    if tier_rank(effective) >= _TIER_R2_RANK and frozen_count == 0 and not trimmed_reason:
+        return CommandResult(
+            command="plan",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "change": change,
+                "profile": profile,
+                "base_sha": base_sha,
+                "plan_sha": plan_sha,
+                "floor_tier": floor,
+                "effective_tier": effective,
+                "frozen_test_count": 0,
+            },
+            errors=(
+                {
+                    "code": "plan.empty_frozen_tests",
+                    "message": (
+                        "R2+ plan requires at least one frozen test_* function between "
+                        "BASE and PLAN (or an explicit --allow-empty-reason)."
+                    ),
+                },
+            ),
+        )
+
     acceptance_doc: dict[str, Any] = {
         "schema_version": template.get("schema_version", 1),
         "change": change,
@@ -370,13 +418,14 @@ def run_plan(
         "checks": template.get("checks", []),
         "frozen_tests": frozen_inventory,
     }
+    if trimmed_reason:
+        acceptance_doc["allow_empty_reason"] = trimmed_reason
     acceptance_path = change_dir / "acceptance.yaml"
     acceptance_path.write_text(
         yaml.safe_dump(acceptance_doc, sort_keys=False),
         encoding="utf-8",
     )
 
-    frozen_count = sum(len(tests) for tests in frozen_inventory.values())
     return CommandResult(
         command="plan",
         status="pass",
@@ -483,14 +532,228 @@ def _resolve_runner_python(
     return Path(sys.executable).resolve(), None
 
 
-def _run_test_runner(repo_root: Path, runner: str, python_exe: Path) -> tuple[bool, str]:
-    """Execute the configured test runner subprocess (``pytest`` or ``unittest``)."""
-    if runner == "pytest":
-        cmd = [str(python_exe), "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-    else:
-        cmd = [str(python_exe), "-m", "unittest", "discover", "-s", "tests"]
+def _resolve_trusted_frozen_inventory(
+    repo_root: Path,
+    config: CustosConfig,
+    *,
+    base_sha: str,
+    head_sha: str,
+    acceptance_doc: dict[str, Any] | None,
+    frozen_arg: str | None,
+) -> tuple[dict[str, dict[str, dict[str, Any]]] | None, str | None, list[dict[str, Any]], bool]:
+    """Reconstruct frozen test inventory from Git objects at PLAN and check ancestry/tampering."""
+    errors: list[dict[str, Any]] = []
+    try:
+        if not is_ancestor(repo_root, base_sha, head_sha):
+            errors.append(
+                {
+                    "code": "plan.invalid_ancestry",
+                    "message": (
+                        f"BASE ({base_sha[:8]}) is not an ancestor of HEAD ({head_sha[:8]})."
+                    ),
+                }
+            )
+    except GitError as exc:
+        return None, None, [{"code": exc.code, "message": str(exc)}], True
 
+    raw_doc_plan = acceptance_doc.get("plan_sha") if acceptance_doc is not None else None
+    doc_plan_sha: str | None = None
+    if isinstance(raw_doc_plan, str) and raw_doc_plan.strip():
+        try:
+            doc_plan_sha = resolve_rev(repo_root, raw_doc_plan.strip())
+        except GitError as exc:
+            return None, None, [{"code": "plan.frozen_invalid", "message": str(exc)}], True
+
+    explicit_plan_sha: str | None = None
+    if frozen_arg is not None:
+        try:
+            explicit_plan_sha = resolve_rev(repo_root, frozen_arg)
+        except GitError as exc:
+            return None, None, [{"code": "plan.frozen_invalid", "message": str(exc)}], True
+
+    plan_sha = explicit_plan_sha or doc_plan_sha
+    if plan_sha is None:
+        return None, None, errors, False
+
+    if (
+        explicit_plan_sha is not None
+        and doc_plan_sha is not None
+        and explicit_plan_sha != doc_plan_sha
+    ):
+        errors.append(
+            {
+                "code": "plan.acceptance_tampered",
+                "message": (
+                    f"acceptance.yaml plan_sha ({doc_plan_sha[:8]}) does not match "
+                    f"--frozen PLAN ({explicit_plan_sha[:8]})."
+                ),
+            }
+        )
+
+    if acceptance_doc is not None:
+        raw_doc_base = acceptance_doc.get("base_sha")
+        if isinstance(raw_doc_base, str) and raw_doc_base.strip():
+            try:
+                doc_base_sha = resolve_rev(repo_root, raw_doc_base.strip())
+            except GitError:
+                doc_base_sha = raw_doc_base.strip()
+            if doc_base_sha != base_sha:
+                errors.append(
+                    {
+                        "code": "plan.acceptance_tampered",
+                        "message": (
+                            f"acceptance.yaml base_sha ({doc_base_sha[:8]}) does not match "
+                            f"BASE ({base_sha[:8]})."
+                        ),
+                    }
+                )
+
+    try:
+        if not is_ancestor(repo_root, base_sha, plan_sha):
+            errors.append(
+                {
+                    "code": "plan.invalid_ancestry",
+                    "message": (
+                        f"BASE ({base_sha[:8]}) is not an ancestor of PLAN ({plan_sha[:8]})."
+                    ),
+                }
+            )
+        if not is_ancestor(repo_root, plan_sha, head_sha):
+            errors.append(
+                {
+                    "code": "plan.invalid_ancestry",
+                    "message": (
+                        f"PLAN ({plan_sha[:8]}) is not an ancestor of HEAD ({head_sha[:8]})."
+                    ),
+                }
+            )
+        trusted_inventory = _collect_frozen_inventory(repo_root, config, base_sha, plan_sha)
+    except (GitError, SyntaxError) as exc:
+        return None, plan_sha, [{"code": "plan.frozen_invalid", "message": str(exc)}], True
+
+    if (
+        acceptance_doc is not None
+        and isinstance(acceptance_doc.get("frozen_tests"), dict)
+        and acceptance_doc["frozen_tests"] != trusted_inventory
+    ):
+        errors.append(
+            {
+                "code": "plan.acceptance_tampered",
+                "message": (
+                    f"acceptance.yaml frozen_tests does not match Git objects at PLAN "
+                    f"({plan_sha[:8]})."
+                ),
+            }
+        )
+
+    return trusted_inventory, plan_sha, errors, False
+
+
+def _parse_junit_outcomes(junit_xml_path: Path) -> list[tuple[str, str, str]]:
+    """Parse pytest JUnit XML into ``(classname, base_test_name, outcome)`` tuples."""
+    if not junit_xml_path.is_file():
+        return []
+    tree = ET.parse(junit_xml_path)  # noqa: S314
+    root = tree.getroot()
+    outcomes: list[tuple[str, str, str]] = []
+    for case in root.iter("testcase"):
+        classname = case.attrib.get("classname", "")
+        raw_name = case.attrib.get("name", "")
+        base_name = raw_name.split("[", 1)[0]
+        if case.find("skipped") is not None:
+            outcome = "skipped"
+        elif case.find("failure") is not None or case.find("error") is not None:
+            outcome = "failed"
+        else:
+            outcome = "passed"
+        outcomes.append((classname, base_name, outcome))
+    return outcomes
+
+
+def _check_frozen_tests_executed(
+    frozen_inventory: dict[str, dict[str, dict[str, Any]]],
+    junit_outcomes: list[tuple[str, str, str]],
+) -> list[dict[str, Any]]:
+    """Verify every frozen ``test_*`` executed and was neither skipped nor uncollected."""
+    violations: list[dict[str, Any]] = []
+    for rel_path, frozen_tests in sorted(frozen_inventory.items()):
+        mod_path = rel_path.removesuffix(".py").replace("/", ".")
+        mod_tail = mod_path.rsplit(".", 1)[-1]
+        for test_name in sorted(frozen_tests):
+            if "." in test_name:
+                cls_name, fn_name = test_name.split(".", 1)
+                exact_cls = f"{mod_path}.{cls_name}"
+                suffix_cls = f".{mod_tail}.{cls_name}"
+            else:
+                fn_name = test_name
+                exact_cls = mod_path
+                suffix_cls = f".{mod_tail}"
+
+            matched = [
+                outcome
+                for classname, base_name, outcome in junit_outcomes
+                if base_name == fn_name
+                and (classname in (exact_cls, mod_tail) or classname.endswith(suffix_cls))
+            ]
+            if not matched:
+                violations.append(
+                    {
+                        "code": "tests.frozen_not_executed",
+                        "path": rel_path,
+                        "test": test_name,
+                        "outcome": "not_collected",
+                        "message": (
+                            f"Frozen test {rel_path}::{test_name} was not collected by pytest."
+                        ),
+                    }
+                )
+            elif any(outcome == "skipped" for outcome in matched):
+                violations.append(
+                    {
+                        "code": "tests.frozen_not_executed",
+                        "path": rel_path,
+                        "test": test_name,
+                        "outcome": "skipped",
+                        "message": f"Frozen test {rel_path}::{test_name} was skipped at runtime.",
+                    }
+                )
+    return violations
+
+
+def _run_test_runner(
+    repo_root: Path,
+    runner: str,
+    python_exe: Path,
+) -> tuple[bool, str, list[tuple[str, str, str]] | None]:
+    """Execute the configured test runner subprocess (``pytest`` or ``unittest``)."""
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if runner == "pytest":
+        with tempfile.TemporaryDirectory(prefix="custos-junit-") as tmp_dir:
+            junit_path = Path(tmp_dir) / "junit.xml"
+            cmd = [
+                str(python_exe),
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                f"--junitxml={junit_path}",
+            ]
+            proc = subprocess.run(
+                cmd,
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            output = (proc.stdout + "\n" + proc.stderr).strip()
+            outcomes = _parse_junit_outcomes(junit_path)
+            return proc.returncode == 0, output, outcomes
+
+    cmd = [str(python_exe), "-m", "unittest", "discover", "-s", "tests"]
     proc = subprocess.run(
         cmd,
         cwd=repo_root,
@@ -502,7 +765,7 @@ def _run_test_runner(repo_root: Path, runner: str, python_exe: Path) -> tuple[bo
         check=False,
     )
     output = (proc.stdout + "\n" + proc.stderr).strip()
-    return proc.returncode == 0, output
+    return proc.returncode == 0, output, None
 
 
 def _run_stand_commands(
@@ -748,7 +1011,9 @@ def run_verify(
                 errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
             )
 
-        tests_ok, test_output = _run_test_runner(repo_root, config.runner, python_exe)
+        tests_ok, test_output, junit_outcomes = _run_test_runner(
+            repo_root, config.runner, python_exe
+        )
         checks["tests"] = {
             "runner": config.runner,
             "python": str(python_exe),
@@ -762,25 +1027,33 @@ def run_verify(
                     "details": test_output[-1000:],
                 }
             )
+    else:
+        junit_outcomes = None
 
     if rank >= _TIER_R2_RANK:
-        frozen_inventory: dict[str, dict[str, dict[str, Any]]] | None = None
-        if acceptance_doc is not None and isinstance(acceptance_doc.get("frozen_tests"), dict):
-            frozen_inventory = acceptance_doc["frozen_tests"]
-        elif frozen is not None:
-            try:
-                frozen_sha = resolve_rev(repo_root, frozen)
-                frozen_inventory = _collect_frozen_inventory(
-                    repo_root, config, base_sha, frozen_sha
-                )
-            except (GitError, SyntaxError) as exc:
-                return CommandResult(
-                    command="verify",
-                    status="error",
-                    exit_code=EXIT_ERROR,
-                    data={},
-                    errors=({"code": "plan.frozen_invalid", "message": str(exc)},),
-                )
+        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+            _resolve_trusted_frozen_inventory(
+                repo_root,
+                config,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                acceptance_doc=acceptance_doc,
+                frozen_arg=frozen,
+            )
+        )
+        if is_plan_tool_error:
+            return CommandResult(
+                command="verify",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "effective_tier": effective_tier,
+                },
+                errors=tuple(plan_errors),
+            )
+        errors.extend(plan_errors)
 
         if frozen_inventory is None:
             errors.append(
@@ -792,9 +1065,28 @@ def run_verify(
                 }
             )
         else:
+            frozen_count = sum(len(tests) for tests in frozen_inventory.values())
+            raw_reason = (
+                acceptance_doc.get("allow_empty_reason") if acceptance_doc is not None else None
+            )
+            has_empty_reason = isinstance(raw_reason, str) and bool(raw_reason.strip())
+            if frozen_count == 0 and not has_empty_reason:
+                errors.append(
+                    {
+                        "code": "plan.empty_frozen_tests",
+                        "message": (
+                            "R2+ verification requires at least one frozen test_* function "
+                            "(or an explicit allow_empty_reason in acceptance.yaml)."
+                        ),
+                    }
+                )
             freeze_violations = _check_frozen_tests(repo_root, head_sha, frozen_inventory)
-            checks["frozen_tests"] = "fail" if freeze_violations else "pass"
+            checks["frozen_tests"] = "fail" if freeze_violations or plan_errors else "pass"
             errors.extend(freeze_violations)
+            if junit_outcomes is not None and frozen_count > 0:
+                exec_violations = _check_frozen_tests_executed(frozen_inventory, junit_outcomes)
+                checks["frozen_tests_executed"] = "fail" if exec_violations else "pass"
+                errors.extend(exec_violations)
 
     if rank >= _TIER_R3_RANK:
         review_doc, review_errors, is_tool_error = _verify_review_verdict(
@@ -859,12 +1151,22 @@ def run_verify(
         checks["stand"] = stand_results
         errors.extend(stand_errors)
 
+    remaining_obligations: list[str] = []
+    if rank >= _TIER_R3_RANK:
+        if stage != "stand":
+            remaining_obligations.append("stage:stand")
+        remaining_obligations.append("mutate")
+    if rank >= _TIER_R4_RANK:
+        remaining_obligations.append("dual_run")
+
     data: dict[str, Any] = {
         "base_sha": base_sha,
         "head_sha": head_sha,
         "floor_tier": floor_tier,
         "effective_tier": effective_tier,
         "stage": stage,
+        "verification_scope": f"stage:{stage}",
+        "remaining_obligations": remaining_obligations,
         "dual_run_required": rank >= _TIER_R4_RANK,
         "checks": checks,
     }
@@ -967,17 +1269,34 @@ def run_archive_check(
         errors.extend(ev_res.errors)
 
     acc_path = arch_path / "acceptance.yaml"
-    frozen_inventory: dict[str, dict[str, dict[str, Any]]] | None = None
+    arch_acceptance_doc: dict[str, Any] | None = None
     if acc_path.is_file():
         loaded = yaml.safe_load(acc_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict) and isinstance(loaded.get("frozen_tests"), dict):
-            frozen_inventory = loaded["frozen_tests"]
-    elif frozen is not None:
-        frozen_sha = resolve_rev(repo_root, frozen)
-        frozen_inventory = _collect_frozen_inventory(repo_root, config, base_sha, frozen_sha)
+        if isinstance(loaded, dict):
+            arch_acceptance_doc = loaded
 
-    if frozen_inventory is not None:
-        errors.extend(_check_frozen_tests(repo_root, head_sha, frozen_inventory))
+    if arch_acceptance_doc is not None or frozen is not None:
+        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+            _resolve_trusted_frozen_inventory(
+                repo_root,
+                config,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                acceptance_doc=arch_acceptance_doc,
+                frozen_arg=frozen,
+            )
+        )
+        if is_plan_tool_error:
+            return CommandResult(
+                command="archive-check",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"archived": str(arch_path), "base_sha": base_sha, "head_sha": head_sha},
+                errors=tuple(plan_errors),
+            )
+        errors.extend(plan_errors)
+        if frozen_inventory is not None:
+            errors.extend(_check_frozen_tests(repo_root, head_sha, frozen_inventory))
 
     data = {
         "archived": str(arch_path),

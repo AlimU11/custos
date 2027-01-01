@@ -122,6 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Acceptance profile template.",
     )
     p_plan.add_argument("--tier", default=None, help="Declared risk tier (R0-R4).")
+    p_plan.add_argument(
+        "--allow-empty-reason",
+        default=None,
+        help="Explicit justification permitting an empty frozen test set at R2+.",
+    )
 
     p_verify = subparsers.add_parser("verify", help="Run risk-tiered verification gate.")
     _add_common_flags(p_verify)
@@ -210,6 +215,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             head=args.head,
             profile=args.profile,
             declared_tier=args.tier,
+            allow_empty_reason=args.allow_empty_reason,
         )
     if cmd == "verify":
         return run_verify(

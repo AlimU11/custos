@@ -131,6 +131,52 @@ def resolve_rev(repo_root: Path, rev: str) -> str:
         raise GitError(f"Unknown Git revision: {rev}", code="git.invalid_revision") from exc
 
 
+def is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    """Return True if ``ancestor`` is a Git ancestor of (or equal to) ``descendant``.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    ancestor : str
+        Candidate ancestor commit SHA or revision.
+    descendant : str
+        Candidate descendant commit SHA or revision.
+
+    Returns
+    -------
+    bool
+        ``True`` if ``ancestor`` is reachable from ``descendant``; ``False`` otherwise.
+
+    Raises
+    ------
+    GitError
+        If Git cannot be invoked or exits with an unexpected error status.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise GitError(f"Failed to invoke git: {exc}", code="git.unavailable") from exc
+
+    if proc.returncode == 0:
+        return True
+    if proc.returncode == 1:
+        return False
+    stderr = proc.stderr.strip() or proc.stdout.strip()
+    raise GitError(
+        f"git merge-base --is-ancestor {ancestor} {descendant} failed: {stderr}",
+        code="git.command_failed",
+    )
+
+
 def list_changed_files(repo_root: Path, base: str, head: str = "HEAD") -> list[str]:
     """List relative paths changed between ``base`` and ``head``.
 
