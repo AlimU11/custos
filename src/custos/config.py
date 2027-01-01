@@ -192,7 +192,9 @@ def max_tier(*tiers: str) -> str:
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile a POSIX-style glob pattern with ``**`` support into a regex."""
-    normalized = pattern.replace("\\", "/").lstrip("./")
+    normalized = pattern.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
     parts: list[str] = ["^"]
     idx = 0
     length = len(normalized)
@@ -245,7 +247,9 @@ def glob_match(path: str, pattern: str) -> bool:
     bool
         ``True`` if the normalized path matches ``pattern``.
     """
-    normalized_path = path.replace("\\", "/").lstrip("./")
+    normalized_path = path.replace("\\", "/")
+    while normalized_path.startswith("./"):
+        normalized_path = normalized_path[2:]
     return _glob_to_regex(pattern).match(normalized_path) is not None
 
 
@@ -422,7 +426,9 @@ def resolve_path_floor(paths: Sequence[str], config: CustosConfig) -> tuple[str,
 
     per_file: dict[str, str] = {}
     for raw_path in paths:
-        norm = raw_path.replace("\\", "/").lstrip("./")
+        norm = raw_path.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
         matched_tiers = [tier for pattern, tier in config.risk_floor if glob_match(norm, pattern)]
         per_file[norm] = max_tier(*matched_tiers) if matched_tiers else config.default_tier
 
