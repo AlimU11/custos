@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from typing import TYPE_CHECKING
 
-from custos.cli import EXIT_FAIL, EXIT_OK
+from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import CustosConfig, HygieneConfig
 from custos.hygiene import (
     check_docs_examples,
@@ -181,3 +181,14 @@ dependencies = ["alpha>=0.1.0"]
     violations, is_tool_err = check_wheel_import(tmp_path)
     assert is_tool_err is False
     assert violations == []
+
+
+def test_hygiene_imports_marks_check_as_error_when_tach_missing(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("custos.hygiene.shutil.which", lambda _name: None)
+    res = run_hygiene(tmp_path, CustosConfig(), imports=True)
+    assert res.exit_code == EXIT_ERROR
+    assert res.status == "error"
+    assert res.data["checks"]["imports"] == "error"

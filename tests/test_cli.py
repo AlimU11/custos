@@ -91,3 +91,16 @@ def test_cli_invalid_config_returns_exit_code_2_and_json(
     payload = json.loads(out)
     assert payload["status"] == "error"
     assert payload["errors"][0]["code"] == "config.invalid"
+
+
+def test_accept_help_documents_dual_run_receipt_schema() -> None:
+    parser = build_parser()
+    subparsers_actions = [a for a in parser._actions if isinstance(a.choices, dict)]  # noqa: SLF001
+    choices = subparsers_actions[0].choices
+    assert isinstance(choices, dict)
+    accept_parser = choices["accept"]
+    help_text = accept_parser.format_help()
+    assert "dual_run" in help_text
+    assert "base_sha" in help_text
+    assert "head_sha" in help_text
+    assert "exit_code" in help_text

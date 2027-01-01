@@ -1099,3 +1099,72 @@ def test_verify_pytest_distinguishes_same_named_tests_across_modules(
         repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
     )
     assert ok_res.exit_code == EXIT_OK
+
+
+def test_doctor_reports_custos_runtime_provenance_without_absolute_paths(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path)
+    cfg = load_config(repo)
+    res = run_doctor(repo, cfg)
+    prov = res.data["custos"]
+    assert isinstance(prov["version"], str)
+    assert isinstance(prov["editable"], bool)
+    assert prov["git_sha"] is None or isinstance(prov["git_sha"], str)
+    assert prov["dirty"] is None or isinstance(prov["dirty"], bool)
+    for val in prov.values():
+        if isinstance(val, str):
+            assert "\\" not in val
+            assert "/" not in val
+
+
+def test_archive_check_rejects_placeholder_purpose_in_synced_spec(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    arch_dir = repo / "openspec" / "changes" / "archive" / "2027-01-02-newcap"
+    (arch_dir / "specs" / "newcap").mkdir(parents=True)
+    (arch_dir / "tasks.md").write_text("- [x] Done\n", encoding="utf-8")
+    (arch_dir / "specs" / "newcap" / "spec.md").write_text(
+        "# Spec Delta\n\n"
+        "## ADDED Requirements\n\n"
+        "### Requirement: New Cap\n"
+        "The system SHALL provide newcap.\n\n"
+        "#### Scenario: Works\n"
+        "- **WHEN** called\n"
+        "- **THEN** succeeds\n",
+        encoding="utf-8",
+    )
+
+    main_spec = repo / "openspec" / "specs" / "newcap" / "spec.md"
+    main_spec.parent.mkdir(parents=True)
+    main_spec.write_text(
+        "# newcap Specification\n\n"
+        "## Purpose\n\n"
+        "TBD - created by archiving change newcap.\n\n"
+        "## Requirements\n\n"
+        "### Requirement: New Cap\n"
+        "The system SHALL provide newcap.\n\n"
+        "#### Scenario: Works\n"
+        "- **WHEN** called\n"
+        "- **THEN** succeeds\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "archive with TBD purpose placeholder")
+
+    cfg = load_config(repo)
+    bad_res = run_archive_check(repo, cfg, archived="2027-01-02-newcap", base=base)
+    assert bad_res.exit_code == EXIT_FAIL
+    assert any(err["code"] == "archive.purpose_placeholder" for err in bad_res.errors)
+
+    main_spec.write_text(
+        main_spec.read_text(encoding="utf-8").replace(
+            "TBD - created by archiving change newcap.",
+            "Provide deterministic newcap behavior.",
+        ),
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "fill purpose section")
+
+    ok_res = run_archive_check(repo, cfg, archived="2027-01-02-newcap", base=base)
+    assert ok_res.exit_code == EXIT_OK

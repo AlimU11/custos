@@ -702,7 +702,7 @@ def run_hygiene(
         wheel_errors, wheel_tool_err = check_wheel_import(
             repo_root, wheel_packages=config.hygiene.wheel_packages
         )
-        checks["wheel"] = "pass" if not wheel_errors else "fail"
+        checks["wheel"] = "pass" if not wheel_errors else ("error" if wheel_tool_err else "fail")
         errors.extend(wheel_errors)
         has_tool_error = has_tool_error or wheel_tool_err
 
@@ -713,7 +713,7 @@ def run_hygiene(
 
     if run_imports:
         imp_errors, imp_tool_err = check_import_boundaries(repo_root)
-        checks["imports"] = "pass" if not imp_errors else "fail"
+        checks["imports"] = "pass" if not imp_errors else ("error" if imp_tool_err else "fail")
         errors.extend(imp_errors)
         has_tool_error = has_tool_error or imp_tool_err
 
