@@ -397,3 +397,272 @@ def test_verify_stand_stage_runs_configured_stand_commands(tmp_path: Path) -> No
     )
     assert fail_res.exit_code == EXIT_FAIL
     assert any(err["code"] == "stand.command_failed" for err in fail_res.errors)
+
+
+def test_verify_detects_tampered_acceptance_yaml_using_git_plan_source_of_truth(
+    tmp_path: Path,
+) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "tests").mkdir()
+    test_file = repo / "tests" / "test_contract.py"
+    test_file.write_text(
+        "import unittest\n\n"
+        "class TestContract(unittest.TestCase):\n"
+        "    def test_frozen_invariant(self):\n"
+        "        self.assertEqual(2 + 2, 4)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "freeze plan test")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    cfg = load_config(repo)
+    plan_res = run_plan(
+        repo, cfg, change="demo", base=base, head=plan_sha, profile="pure", declared_tier="R2"
+    )
+    assert plan_res.exit_code == EXIT_OK
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "commit acceptance plan")
+
+    # Adversarially weaken BOTH the frozen test AND acceptance.yaml to forge matching hashes.
+    test_file.write_text(
+        "import unittest\n\n"
+        "class TestContract(unittest.TestCase):\n"
+        "    def test_frozen_invariant(self):\n"
+        "        self.assertTrue(True)\n",
+        encoding="utf-8",
+    )
+    acc_path = repo / "openspec" / "changes" / "demo" / "acceptance.yaml"
+    acc_text = acc_path.read_text(encoding="utf-8")
+    acc_path.write_text(acc_text.replace("body_hash: ", "body_hash: forged-"), encoding="utf-8")
+    (repo / "src" / "app").mkdir(parents=True)
+    (repo / "src" / "app" / "core.py").write_text("X = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "tamper acceptance and weaken test")
+
+    # With explicit --frozen PLAN, Git objects at PLAN must catch BOTH tampering and weakening.
+    res_explicit = run_verify(repo, cfg, change="demo", base=base, frozen=plan_sha)
+    assert res_explicit.exit_code == EXIT_FAIL
+    codes_explicit = {err["code"] for err in res_explicit.errors}
+    assert "plan.acceptance_tampered" in codes_explicit
+    assert "plan.frozen_test_modified" in codes_explicit
+
+    # Even without --frozen, reconstructing from acceptance.yaml's plan_sha must catch tampering.
+    res_implicit = run_verify(repo, cfg, change="demo", base=base)
+    assert res_implicit.exit_code == EXIT_FAIL
+    codes_implicit = {err["code"] for err in res_implicit.errors}
+    assert "plan.acceptance_tampered" in codes_implicit
+    assert "plan.frozen_test_modified" in codes_implicit
+
+
+def test_verify_rejects_broken_base_plan_head_ancestry(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Create a side branch commit that is NOT an ancestor of the main branch HEAD.
+    _git(repo, "checkout", "-b", "side")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_side.py").write_text(
+        "import unittest\n\n"
+        "class TestSide(unittest.TestCase):\n"
+        "    def test_side_contract(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "side plan commit")
+    side_plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-")
+    (repo / "src" / "app").mkdir(parents=True)
+    (repo / "src" / "app" / "core.py").write_text("X = 2\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "main impl without side plan")
+
+    cfg = load_config(repo)
+    res = run_verify(repo, cfg, base=base, frozen=side_plan_sha, declared_tier="R2")
+    assert res.exit_code == EXIT_FAIL
+    assert any(err["code"] == "plan.invalid_ancestry" for err in res.errors)
+
+
+def test_plan_and_verify_reject_empty_frozen_tests_at_r2_unless_justified(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "src" / "app").mkdir(parents=True)
+    (repo / "src" / "app" / "core.py").write_text("X = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "no tests added")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    cfg = load_config(repo)
+    empty_plan = run_plan(
+        repo, cfg, change="demo", base=base, head=plan_sha, profile="pure", declared_tier="R2"
+    )
+    assert empty_plan.exit_code == EXIT_FAIL
+    assert any(err["code"] == "plan.empty_frozen_tests" for err in empty_plan.errors)
+
+    # Explicit justification allows an empty plan and records it for verify.
+    justified_plan = run_plan(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        head=plan_sha,
+        profile="pure",
+        declared_tier="R2",
+        allow_empty_reason="Pure metadata update with no executable contract",
+    )
+    assert justified_plan.exit_code == EXIT_OK
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "commit justified empty plan")
+
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_smoke.py").write_text(
+        "import unittest\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_smoke(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add smoke test")
+
+    ok_res = run_verify(repo, cfg, change="demo", base=base, frozen=plan_sha)
+    assert ok_res.exit_code == EXIT_OK
+
+
+def test_verify_reports_verification_scope_and_remaining_obligations(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_storage.py").write_text(
+        "import unittest\n\n"
+        "class TestStorage(unittest.TestCase):\n"
+        "    def test_ok(self):\n"
+        "        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "plan test")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    cfg = load_config(repo)
+    assert (
+        run_plan(
+            repo,
+            cfg,
+            change="demo",
+            base=base,
+            head=plan_sha,
+            profile="storage",
+            declared_tier="R3",
+        ).exit_code
+        == EXIT_OK
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "record acceptance")
+
+    (repo / "src" / "storage").mkdir(parents=True)
+    (repo / "src" / "storage" / "wal.py").write_text("WAL = True\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "impl storage")
+    head_sha = _git(repo, "rev-parse", "HEAD")
+
+    review = tmp_path / "review.json"
+    review.write_text(
+        json.dumps({"base_sha": base, "reviewed_sha": head_sha, "verdict": "pass"}),
+        encoding="utf-8",
+    )
+    res_r3 = run_verify(
+        repo, cfg, change="demo", base=base, frozen=plan_sha, review_path=str(review)
+    )
+    assert res_r3.exit_code == EXIT_OK
+    assert res_r3.data["verification_scope"] == "stage:local"
+    assert res_r3.data["remaining_obligations"] == ["stage:stand", "mutate"]
+
+    res_r4 = run_verify(
+        repo,
+        cfg,
+        change="demo",
+        base=base,
+        frozen=plan_sha,
+        review_path=str(review),
+        declared_tier="R4",
+    )
+    assert res_r4.exit_code == EXIT_OK
+    assert res_r4.data["remaining_obligations"] == ["stage:stand", "mutate", "dual_run"]
+
+
+def test_verify_pytest_rejects_skipped_or_uncollected_frozen_test(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="pytest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_contract.py").write_text(
+        "def test_frozen_contract():\n    assert 2 + 2 == 4\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "freeze pytest contract")
+    plan_sha = _git(repo, "rev-parse", "HEAD")
+
+    cfg = load_config(repo)
+    assert (
+        run_plan(
+            repo, cfg, change="demo", base=base, head=plan_sha, profile="pure", declared_tier="R2"
+        ).exit_code
+        == EXIT_OK
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "record acceptance")
+
+    # Runtime conftest skip: pytest exits 0, but the frozen test was skipped!
+    conftest = repo / "tests" / "conftest.py"
+    conftest.write_text(
+        "import pytest\n\n"
+        "def pytest_collection_modifyitems(items):\n"
+        "    for item in items:\n"
+        "        item.add_marker(pytest.mark.skip(reason='missing dep'))\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "skip frozen test at runtime")
+
+    skip_res = run_verify(
+        repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
+    )
+    assert skip_res.exit_code == EXIT_FAIL
+    assert any(err["code"] == "tests.frozen_not_executed" for err in skip_res.errors)
+
+    # Runtime conftest deselection: pytest runs another test, frozen test is not collected!
+    (repo / "tests" / "test_other.py").write_text(
+        "def test_other():\n    assert 1 == 1\n",
+        encoding="utf-8",
+    )
+    conftest.write_text(
+        "def pytest_collection_modifyitems(items):\n"
+        "    items[:] = [i for i in items if i.name != 'test_frozen_contract']\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "deselect frozen test at runtime")
+
+    uncollected_res = run_verify(
+        repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
+    )
+    assert uncollected_res.exit_code == EXIT_FAIL
+    assert any(err["code"] == "tests.frozen_not_executed" for err in uncollected_res.errors)
+
+    # Removing the conftest sabotage allows the frozen test to execute and pass.
+    conftest.write_text("# clean conftest\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "restore clean execution")
+
+    pass_res = run_verify(
+        repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
+    )
+    assert pass_res.exit_code == EXIT_OK
