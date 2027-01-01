@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
-from custos._git import GitError, require_clean_checkout
+from custos._git import GitError, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 
 if TYPE_CHECKING:
@@ -252,6 +252,7 @@ def run_mutate(
     *,
     suite: str | None = None,
     config_path: str | None = None,
+    write_receipt: str | None = None,
 ) -> CommandResult:
     """Execute a YAML-configured semantic mutation suite on a clean Git checkout.
 
@@ -265,6 +266,8 @@ def run_mutate(
         Optional suite name inside the YAML file; runs all suites when ``None``.
     config_path : str or None, default=None
         Optional path to the mutation suite YAML (defaults to ``custos.mutations.yaml``).
+    write_receipt : str or None, default=None
+        Optional file path where a SHA-bound JSON receipt will be written.
 
     Returns
     -------
@@ -276,6 +279,7 @@ def run_mutate(
     del config  # Reserved for future runner overrides.
     try:
         require_clean_checkout(repo_root)
+        head_sha = resolve_rev(repo_root, "HEAD")
     except GitError as exc:
         return CommandResult(
             command="mutate",
@@ -383,27 +387,46 @@ def run_mutate(
         for state in ("KILLED", "SURVIVED", "INVALID", "INCONCLUSIVE")
     }
     data = {
+        "head_sha": head_sha,
         "suites": selected_names,
         "counts": counts,
         "results": [r.to_dict() for r in results],
     }
 
     if all_killed:
-        return CommandResult(command="mutate", status="pass", exit_code=EXIT_OK, data=data)
+        result = CommandResult(command="mutate", status="pass", exit_code=EXIT_OK, data=data)
+    else:
+        errors = tuple(
+            {
+                "code": f"mutate.{r.outcome.lower()}",
+                "message": f"Mutation case '{r.name}' classified as {r.outcome}: {r.reason}",
+            }
+            for r in results
+            if r.outcome != "KILLED"
+        )
+        result = CommandResult(
+            command="mutate",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data=data,
+            errors=errors
+            or ({"code": "mutate.empty_suite", "message": "No mutation cases were executed."},),
+        )
 
-    errors = tuple(
-        {
-            "code": f"mutate.{r.outcome.lower()}",
-            "message": f"Mutation case '{r.name}' classified as {r.outcome}: {r.reason}",
+    if write_receipt is not None:
+        receipt_path = Path(write_receipt)
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        receipt_payload = {
+            "schema_version": 1,
+            "kind": "mutate",
+            "head_sha": head_sha,
+            "suites": selected_names,
+            "counts": counts,
+            "status": result.status,
+            "exit_code": result.exit_code,
         }
-        for r in results
-        if r.outcome != "KILLED"
-    )
-    return CommandResult(
-        command="mutate",
-        status="fail",
-        exit_code=EXIT_FAIL,
-        data=data,
-        errors=errors
-        or ({"code": "mutate.empty_suite", "message": "No mutation cases were executed."},),
-    )
+        receipt_path.write_text(
+            json.dumps(receipt_payload, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+    return result

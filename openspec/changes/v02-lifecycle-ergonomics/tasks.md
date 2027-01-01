@@ -12,8 +12,8 @@
 
 ## 3. SHA-Bound Stage Receipts and `custos accept`
 
-- [ ] 3.1 Freeze independent tests in `tests/test_gate.py`, `tests/test_mutations.py`, and `tests/test_cli.py` covering `--write-receipt` on `verify` and `mutate`, passing `custos accept` across `R1`–`R4` with matching SHA-bound receipts, and rejection on missing obligation (`accept.missing_obligation`), stale receipt SHA (`accept.receipt_sha_mismatch`), or failed receipt (`accept.receipt_failed`); verify tests fail before implementation.
-- [ ] 3.2 Implement `--write-receipt` in `src/custos/gate.py`, `src/custos/mutations.py`, and `src/custos/cli.py`, implement `run_accept` and `custos accept` CLI subcommand, document in `README.md`, and verify `pytest tests/test_gate.py tests/test_mutations.py tests/test_cli.py` passes.
+- [x] 3.1 Freeze independent tests in `tests/test_gate.py`, `tests/test_mutations.py`, and `tests/test_cli.py` covering `--write-receipt` on `verify` and `mutate`, passing `custos accept` across `R1`–`R4` with matching SHA-bound receipts, and rejection on missing obligation (`accept.missing_obligation`), stale receipt SHA (`accept.receipt_sha_mismatch`), or failed receipt (`accept.receipt_failed`); verify tests fail before implementation.
+- [x] 3.2 Implement `--write-receipt` in `src/custos/gate.py`, `src/custos/mutations.py`, and `src/custos/cli.py`, implement `run_accept` and `custos accept` CLI subcommand, document in `README.md`, and verify `pytest tests/test_gate.py tests/test_mutations.py tests/test_cli.py` passes.
 
 ## 4. OpenSpec Delta Scenario Preservation in `archive-check`
 
