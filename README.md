@@ -31,12 +31,35 @@ It keeps verification deterministic, token-efficient, and tamper-evident without
 custos doctor
 custos tier --base BASE
 custos plan <change> --base BASE
-custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand] [--review review.json]
+custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand] [--review review.json] [--runner-python PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
-custos evidence --base BASE
+custos evidence --base BASE [--retire-review retire.json]
 custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
 custos mutate [--suite NAME]
 custos skills sync [--target .agents/skills]
+```
+
+## Configuration (`pyproject.toml`)
+
+```toml
+[tool.custos]
+runner = "pytest" # or "unittest"
+runner_python = ".venv/bin/python" # optional; auto-detects project .venv when omitted
+openspec = true
+stand_commands = [
+  ["{python}", "-m", "pytest", "-m", "integration"],
+]
+
+[tool.custos.risk_floor]
+"README.md" = "R0"
+"src/**" = "R2"
+"pyproject.toml" = "R4"
+
+[tool.custos.hygiene]
+docstrings = "numpy"
+wheel_import_check = true
+# wheel_packages = ["packages/pkg-a", "packages/pkg-b"] # optional; auto-discovers uv workspace members
+docs_examples = ["README.md"]
 ```
 
 ## Quick Python example
@@ -51,7 +74,7 @@ assert floor == "R0" and effective == "R1"
 
 ## Status
 
-Pre-alpha (`0.1.0.dev0`). Core v0.1 capabilities are implemented and specified under `openspec/specs/`.
+Release `v0.1.0`. Core v0.1 capabilities are implemented and specified under `openspec/specs/`.
 
 ## License
 

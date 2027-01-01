@@ -24,6 +24,10 @@ Enforce repository hygiene (public NumPy docstrings, forbidden-pattern leak scan
 - **WHEN** a package imports an undeclared optional dependency at top-level import time
 - **THEN** `custos hygiene --wheel` SHALL exit with code `1` and report the import failure
 
+#### Scenario: Multi-package workspace wheels are verified together
+- **WHEN** a repository defines `[tool.uv.workspace].members` or `[tool.custos.hygiene].wheel_packages` with interdependent workspace packages
+- **THEN** `custos hygiene --wheel` SHALL build all workspace wheels and install them together into the isolated environment before importing every package
+
 ### Requirement: Bundled Skill Pack Synchronization
 `custos skills sync` SHALL install or update the bundled role `SKILL.md` files into a target directory with a version manifest without overwriting unrelated project-local skills, and `custos doctor` SHALL report version drift between installed `custos` and synced skills.
 

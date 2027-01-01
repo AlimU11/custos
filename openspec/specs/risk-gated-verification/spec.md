@@ -41,3 +41,14 @@ All revision-bound commands (`tier`, `plan`, `verify`, `archive-check`, `evidenc
 #### Scenario: Dirty working tree fails fast
 - **WHEN** `custos verify` or `custos evidence` is invoked with uncommitted modifications in the checkout
 - **THEN** the command SHALL exit with code `2` and emit error code `git.dirty_checkout`
+
+### Requirement: Project Interpreter Resolution and Stand Stage Commands
+`custos verify` SHALL resolve the Python interpreter used to execute project tests from `--runner-python`, `[tool.custos].runner_python`, an auto-detected project `.venv`, or `sys.executable` (in that order), and when invoked with `--stage stand` SHALL execute any configured `[tool.custos].stand_commands` with `{python}` substituted by the resolved interpreter.
+
+#### Scenario: Global CLI uses project virtual environment interpreter
+- **WHEN** `custos verify` runs from a globally installed CLI in a repository with a configured `runner_python` or local `.venv`
+- **THEN** the configured test runner SHALL execute under that project interpreter rather than the CLI's own environment
+
+#### Scenario: Configured stand commands run under verify --stage stand
+- **WHEN** `[tool.custos].stand_commands` is configured and `custos verify --stage stand` executes
+- **THEN** every command SHALL run in order with `{python}` expanded to the resolved interpreter, failing with exit code `1` and `verify.stand_command_failed` if any command exits non-zero
