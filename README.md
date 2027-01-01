@@ -84,7 +84,7 @@ assert floor == "R0" and effective == "R1"
 
 ## Status
 
-Release `v0.1.1` (`custos-legis`). Core v0.1 capabilities are implemented and specified under `openspec/specs/`.
+Release `v0.2.0` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
 
 ## License
 
