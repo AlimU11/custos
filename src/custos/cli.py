@@ -148,6 +148,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Explicit justification permitting an empty frozen test set at R2+.",
     )
+    p_plan.add_argument(
+        "--freeze-instances",
+        action="store_true",
+        help="Collect and freeze concrete parameterized pytest nodeids (schema_version: 2).",
+    )
+    p_plan.add_argument(
+        "--runner-python",
+        default=None,
+        help="Path to the project Python interpreter for pytest instance collection.",
+    )
+    p_plan.add_argument(
+        "--schema-version",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="Explicit acceptance.yaml schema version (1 or 2).",
+    )
 
     p_verify = subparsers.add_parser("verify", help="Run risk-tiered verification gate.")
     _add_common_flags(p_verify)
@@ -263,6 +280,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to SHA-bound JSON verdict authorizing explicit test retirements.",
     )
+    p_evidence.add_argument(
+        "--plan",
+        dest="plan_path",
+        default=None,
+        help="Optional acceptance.yaml v2 path to report affected_guarantees.",
+    )
 
     p_hygiene = subparsers.add_parser(
         "hygiene", help="Run docstring, leak, wheel, and docs checks."
@@ -280,6 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mutate = subparsers.add_parser("mutate", help="Run 4-state semantic mutation oracle.")
     _add_common_flags(p_mutate)
+    p_mutate.add_argument("--base", default=None, help="Optional base Git revision for receipt.")
     p_mutate.add_argument("--suite", default=None, help="Optional mutation suite name.")
     p_mutate.add_argument(
         "--config", dest="mutate_config", default=None, help="Path to mutation suite YAML."
@@ -325,6 +349,9 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             profile=args.profile,
             declared_tier=args.tier,
             allow_empty_reason=args.allow_empty_reason,
+            freeze_instances=args.freeze_instances,
+            runner_python=args.runner_python,
+            schema_version=args.schema_version,
         )
     if cmd == "verify":
         return run_verify(
@@ -381,6 +408,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             base=args.base,
             head=args.head,
             retire_review_path=args.retire_review,
+            plan_path=args.plan_path,
         )
     if cmd == "hygiene":
         return run_hygiene(
@@ -398,6 +426,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             config,
             suite=args.suite,
             config_path=args.mutate_config,
+            base=args.base,
             write_receipt=args.write_receipt,
         )
     if cmd == "skills":

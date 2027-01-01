@@ -8,8 +8,41 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pathlib import Path
 
+_REQUIREMENT_HEADING_RE = re.compile(r"^###\s+Requirement:\s*(.+?)\s*$")
 _SCENARIO_HEADING_RE = re.compile(r"^####\s+Scenario:\s*(.+?)\s*$")
 _DELTA_SECTION_RE = re.compile(r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$")
+
+
+def extract_requirements_and_scenarios(spec_text: str) -> dict[str, list[str]]:
+    """Extract ``### Requirement:`` headings mapped to their ``#### Scenario:`` titles.
+
+    Parameters
+    ----------
+    spec_text : str
+        Markdown text of an OpenSpec specification or delta specification.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        Mapping of requirement names to ordered lists of scenario titles.
+    """
+    mapping: dict[str, list[str]] = {}
+    current_req: str | None = None
+    for line in spec_text.splitlines():
+        stripped = line.strip()
+        req_match = _REQUIREMENT_HEADING_RE.match(stripped)
+        if req_match is not None:
+            current_req = req_match.group(1)
+            mapping.setdefault(current_req, [])
+            continue
+        if stripped.startswith("## "):
+            current_req = None
+            continue
+        if current_req is not None:
+            scen_match = _SCENARIO_HEADING_RE.match(stripped)
+            if scen_match is not None:
+                mapping[current_req].append(scen_match.group(1))
+    return mapping
 
 
 def find_nearest_openspec_dir(start: Path) -> Path | None:

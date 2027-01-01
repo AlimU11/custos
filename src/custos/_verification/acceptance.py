@@ -231,9 +231,14 @@ def run_accept(
             )
             continue
 
+        kind = doc.get("kind")
         rcpt_head = doc.get("head_sha")
         rcpt_base = doc.get("base_sha")
-        if rcpt_head != head_sha or (rcpt_base is not None and rcpt_base != base_sha):
+        requires_base = kind in ("verify", "dual_run")
+        base_mismatch = (rcpt_base != base_sha) if requires_base else (
+            rcpt_base is not None and rcpt_base != base_sha
+        )
+        if rcpt_head != head_sha or base_mismatch:
             errors.append(
                 {
                     "code": "accept.receipt_sha_mismatch",
@@ -256,7 +261,6 @@ def run_accept(
             )
             continue
 
-        kind = doc.get("kind")
         if kind == "verify":
             rcpt_stage = doc.get("stage")
             if rcpt_stage == "local":

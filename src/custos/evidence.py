@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from custos._contracts.traceability import find_affected_guarantees
 from custos._git import (
     GitError,
     list_changed_status,
@@ -390,6 +393,7 @@ def run_evidence(
     base: str,
     head: str = "HEAD",
     retire_review_path: str | None = None,
+    plan_path: str | None = None,
 ) -> CommandResult:
     """Run non-importing AST evidence review across ``base..head``.
 
@@ -405,6 +409,9 @@ def run_evidence(
         Target Git revision.
     retire_review_path : str or None, default=None
         Optional path to a SHA-bound JSON verdict authorizing explicit test retirements.
+    plan_path : str or None, default=None
+        Optional path to ``acceptance.yaml`` (``schema_version: 2``) for reporting
+        ``affected_guarantees`` when traced tests are modified or retired.
 
     Returns
     -------
@@ -533,6 +540,49 @@ def run_evidence(
         },
         "modified_gate_files": modified_gate_files,
     }
+
+    if plan_path is not None:
+        acc_file = Path(plan_path)
+        if not acc_file.is_absolute():
+            acc_file = repo_root / acc_file
+        if not acc_file.is_file():
+            return CommandResult(
+                command="evidence",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"base_sha": base_sha, "head_sha": head_sha},
+                errors=(
+                    {
+                        "code": "plan.acceptance_missing",
+                        "message": f"Acceptance plan not found: {acc_file}",
+                    },
+                ),
+            )
+        try:
+            acc_doc = yaml.safe_load(acc_file.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            return CommandResult(
+                command="evidence",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"base_sha": base_sha, "head_sha": head_sha},
+                errors=({"code": "plan.acceptance_invalid", "message": str(exc)},),
+            )
+        if isinstance(acc_doc, dict) and isinstance(acc_doc.get("requirements"), dict):
+            changed_paths_set = set(deleted_files) | set(applied_retired_files)
+            changed_tests_map: dict[str, set[str]] = {}
+            for rel_path, fdiff in modified_files.items():
+                touched: set[str] = set()
+                touched.update(fdiff.get("removed_tests", []))
+                touched.update(fdiff.get("retired_tests", []))
+                touched.update(fdiff.get("modified_assertion_bodies", []))
+                touched.update(s.split(":", 1)[0] for s in fdiff.get("added_suppressions", []))
+                touched.update(d.split(":", 1)[0] for d in fdiff.get("added_doubles", []))
+                if touched:
+                    changed_tests_map[rel_path] = touched
+            data["affected_guarantees"] = find_affected_guarantees(
+                acc_doc, changed_paths_set, changed_tests_map
+            )
 
     if errors:
         return CommandResult(
