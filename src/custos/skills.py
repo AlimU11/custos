@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from custos import __version__
-from custos.cli import EXIT_FAIL, EXIT_OK, CommandResult
+from custos._result import EXIT_FAIL, EXIT_OK, CommandResult
 
 SKILL_NAMES: tuple[str, ...] = (
     "architecture-audit",

@@ -152,6 +152,10 @@ def list_changed_files(repo_root: Path, base: str, head: str = "HEAD") -> list[s
     return sorted(line.strip().replace("\\", "/") for line in out.splitlines() if line.strip())
 
 
+_RENAME_FIELDS = 3
+_STATUS_FIELDS = 2
+
+
 def list_changed_status(
     repo_root: Path,
     base: str,
@@ -181,11 +185,11 @@ def list_changed_status(
             continue
         parts = raw_line.split("\t")
         status = parts[0]
-        if status.startswith("R") and len(parts) >= 3:
+        if status.startswith("R") and len(parts) >= _RENAME_FIELDS:
             old_path = parts[1].replace("\\", "/")
             new_path = parts[2].replace("\\", "/")
             entries.append((status, new_path, old_path))
-        elif len(parts) >= 2:
+        elif len(parts) >= _STATUS_FIELDS:
             path = parts[1].replace("\\", "/")
             entries.append((status, path, None))
     return entries

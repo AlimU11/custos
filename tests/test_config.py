@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,6 +17,9 @@ from custos.config import (
     resolve_path_floor,
     tier_rank,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_load_config_defaults_when_pyproject_missing(tmp_path: Path) -> None:

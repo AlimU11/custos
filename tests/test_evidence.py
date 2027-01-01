@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import CustosConfig
 from custos.evidence import analyze_python_source, diff_file_summaries, run_evidence
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import tomllib
-from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
 
 RISK_TIERS: tuple[str, ...] = ("R0", "R1", "R2", "R3", "R4")
 RiskTier = Literal["R0", "R1", "R2", "R3", "R4"]

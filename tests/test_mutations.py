@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import CustosConfig
@@ -14,6 +14,9 @@ from custos.mutations import (
     evaluate_suite,
     run_mutate,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-
-import pytest
+from typing import TYPE_CHECKING
 
 from custos.cli import (
     EXIT_ERROR,
@@ -15,6 +14,9 @@ from custos.cli import (
     format_result,
     main,
 )
+
+if TYPE_CHECKING:
+    import pytest
 
 
 def test_format_result_json_is_compact_and_deterministic() -> None:

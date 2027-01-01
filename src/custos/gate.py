@@ -21,7 +21,7 @@ from custos._git import (
     resolve_rev,
     show_file_at_rev,
 )
-from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import (
     CustosConfig,
     RiskDowngradeError,
@@ -31,8 +31,12 @@ from custos.config import (
 )
 from custos.evidence import analyze_python_source, run_evidence
 from custos.schemas import load_acceptance_template
+from custos.skills import inspect_skills_status
 
 _UNCHECKED_TASK_RE = re.compile(r"^\s*[-*]\s+\[\s\]", re.MULTILINE)
+_TIER_R2_RANK = 2
+_TIER_R3_RANK = 3
+_TIER_R4_RANK = 4
 
 
 def _find_nearest_openspec_dir(start: Path) -> Path | None:
@@ -49,9 +53,10 @@ def _is_within(child: Path, parent: Path) -> bool:
     """Return True if ``child`` is equal to or nested inside ``parent``."""
     try:
         child.resolve().relative_to(parent.resolve())
-        return True
     except ValueError:
         return False
+    else:
+        return True
 
 
 def run_doctor(
@@ -124,23 +129,17 @@ def run_doctor(
                 )
 
     target = skills_target or config.skills_target
-    skills_info: dict[str, Any] = {"target": target, "state": "unchecked"}
-    try:
-        from custos.skills import inspect_skills_status
-
-        skills_info = inspect_skills_status(git_root, target=target)
-        if skills_info.get("drift"):
-            errors.append(
-                {
-                    "code": "skills.drift_detected",
-                    "message": (
-                        f"Synced skills in {target} are missing or out of date "
-                        f"({skills_info.get('status')})."
-                    ),
-                }
-            )
-    except ModuleNotFoundError:
-        pass
+    skills_info = inspect_skills_status(git_root, target=target)
+    if skills_info.get("drift"):
+        errors.append(
+            {
+                "code": "skills.drift_detected",
+                "message": (
+                    f"Synced skills in {target} are missing or out of date "
+                    f"({skills_info.get('status')})."
+                ),
+            }
+        )
 
     data: dict[str, Any] = {
         "git_root": str(git_root),
@@ -668,7 +667,7 @@ def run_verify(
                 }
             )
 
-    if rank >= 2:
+    if rank >= _TIER_R2_RANK:
         frozen_inventory: dict[str, dict[str, dict[str, Any]]] | None = None
         if acceptance_doc is not None and isinstance(acceptance_doc.get("frozen_tests"), dict):
             frozen_inventory = acceptance_doc["frozen_tests"]
@@ -701,7 +700,7 @@ def run_verify(
             checks["frozen_tests"] = "fail" if freeze_violations else "pass"
             errors.extend(freeze_violations)
 
-    if rank >= 3:
+    if rank >= _TIER_R3_RANK:
         review_doc, review_errors, is_tool_error = _verify_review_verdict(
             review_path, base_sha=base_sha, head_sha=head_sha
         )
@@ -728,7 +727,7 @@ def run_verify(
         "floor_tier": floor_tier,
         "effective_tier": effective_tier,
         "stage": stage,
-        "dual_run_required": rank >= 4,
+        "dual_run_required": rank >= _TIER_R4_RANK,
         "checks": checks,
     }
 

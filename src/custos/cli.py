@@ -5,57 +5,19 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, NoReturn
 
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import ConfigError, CustosConfig, RiskDowngradeError, load_config
+from custos.evidence import run_evidence
+from custos.gate import run_archive_check, run_doctor, run_plan, run_tier, run_verify
+from custos.hygiene import run_hygiene
+from custos.mutations import run_mutate
+from custos.skills import run_skills_status, run_skills_sync
 
-EXIT_OK: int = 0
-EXIT_FAIL: int = 1
-EXIT_ERROR: int = 2
-
-
-@dataclass(frozen=True)
-class CommandResult:
-    """Structured outcome returned by every ``custos`` CLI subcommand.
-
-    Attributes
-    ----------
-    command : str
-        Name of the invoked subcommand.
-    status : str
-        Execution status: ``"pass"``, ``"fail"``, or ``"error"``.
-    exit_code : int
-        Process exit code (``0`` = pass, ``1`` = policy failure, ``2`` = tool/input error).
-    data : dict[str, Any]
-        Command-specific structured payload.
-    errors : tuple[dict[str, Any], ...]
-        Machine-readable error objects describing failures or environment issues.
-    """
-
-    command: str
-    status: str
-    exit_code: int
-    data: dict[str, Any]
-    errors: tuple[dict[str, Any], ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize the command result into a plain JSON-compatible dictionary.
-
-        Returns
-        -------
-        dict[str, Any]
-            Dictionary containing ``command``, ``status``, ``exit_code``, ``data``, and ``errors``.
-        """
-        return {
-            "command": self.command,
-            "status": self.status,
-            "exit_code": self.exit_code,
-            "data": self.data,
-            "errors": list(self.errors),
-        }
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 class _CustosArgumentParser(argparse.ArgumentParser):
@@ -226,16 +188,10 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
     """Dispatch a parsed CLI namespace to the matching module implementation."""
     cmd = args.command
     if cmd == "doctor":
-        from custos.gate import run_doctor
-
         return run_doctor(repo_root, config, skills_target=args.skills_target)
     if cmd == "tier":
-        from custos.gate import run_tier
-
         return run_tier(repo_root, config, base=args.base, head=args.head, declared=args.declared)
     if cmd == "plan":
-        from custos.gate import run_plan
-
         return run_plan(
             repo_root,
             config,
@@ -246,8 +202,6 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             declared_tier=args.tier,
         )
     if cmd == "verify":
-        from custos.gate import run_verify
-
         return run_verify(
             repo_root,
             config,
@@ -260,8 +214,6 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             declared_tier=args.tier,
         )
     if cmd == "archive-check":
-        from custos.gate import run_archive_check
-
         return run_archive_check(
             repo_root,
             config,
@@ -271,12 +223,8 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             frozen=args.frozen,
         )
     if cmd == "evidence":
-        from custos.evidence import run_evidence
-
         return run_evidence(repo_root, config, base=args.base, head=args.head)
     if cmd == "hygiene":
-        from custos.hygiene import run_hygiene
-
         return run_hygiene(
             repo_root,
             config,
@@ -287,12 +235,8 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             imports=args.imports,
         )
     if cmd == "mutate":
-        from custos.mutations import run_mutate
-
         return run_mutate(repo_root, config, suite=args.suite, config_path=args.mutate_config)
     if cmd == "skills":
-        from custos.skills import run_skills_status, run_skills_sync
-
         target = args.target or config.skills_target
         if args.skills_action == "sync":
             return run_skills_sync(repo_root, target=target)
@@ -337,7 +281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             data={},
             errors=({"code": "cli.invalid_arguments", "message": str(exc)},),
         )
-        print(format_result(result, early_fmt))
+        sys.stdout.write(f"{format_result(result, early_fmt)}\n")
         return EXIT_ERROR
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_OK
@@ -372,7 +316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             data={},
             errors=({"code": "cli.not_implemented", "message": str(exc)},),
         )
-    except Exception as exc:  # pragma: no cover - defensive fallback
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive fallback
         result = CommandResult(
             command=args.command,
             status="error",
@@ -381,7 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             errors=({"code": "cli.unexpected_error", "message": str(exc)},),
         )
 
-    print(format_result(result, fmt))
+    sys.stdout.write(f"{format_result(result, fmt)}\n")
     return result.exit_code
 
 

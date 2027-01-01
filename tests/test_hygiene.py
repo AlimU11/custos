@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from custos.cli import EXIT_FAIL, EXIT_OK
 from custos.config import CustosConfig, HygieneConfig
@@ -13,6 +13,9 @@ from custos.hygiene import (
     check_numpy_docstrings,
     run_hygiene,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _git(repo: Path, *args: str) -> str:

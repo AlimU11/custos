@@ -10,13 +10,16 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from custos._git import GitError, list_tracked_files
-from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos.config import CustosConfig
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from custos.config import CustosConfig
 
 _PARAMS_SECTION_RE = re.compile(r"(?m)^\s*Parameters\s*\r?\n\s*-{3,}\s*$")
 _ATTRS_SECTION_RE = re.compile(r"(?m)^\s*Attributes\s*\r?\n\s*-{3,}\s*$")

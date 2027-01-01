@@ -21,7 +21,7 @@ def load_default_openspec_schema() -> dict[str, Any]:
     raw = resources.files(__package__).joinpath("openspec-default.yaml").read_text(encoding="utf-8")
     loaded = yaml.safe_load(raw)
     if not isinstance(loaded, dict):
-        raise ValueError("Bundled openspec-default.yaml must parse as a mapping.")
+        raise TypeError("Bundled openspec-default.yaml must parse as a mapping.")
     return loaded
 
 
@@ -51,7 +51,7 @@ def load_acceptance_template(profile: str) -> dict[str, Any]:
     raw = resources.files(__package__).joinpath(filename).read_text(encoding="utf-8")
     loaded = yaml.safe_load(raw)
     if not isinstance(loaded, dict):
-        raise ValueError(f"Bundled {filename} must parse as a mapping.")
+        raise TypeError(f"Bundled {filename} must parse as a mapping.")
     return loaded
 
 

@@ -5,8 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from custos._git import (
     GitError,
@@ -15,8 +14,11 @@ from custos._git import (
     resolve_rev,
     show_file_at_rev,
 )
-from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import CustosConfig, glob_match
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _SUPPRESSION_NAMES: frozenset[str] = frozenset(
     {"skip", "skipIf", "skipUnless", "xfail", "expectedFailure", "skipTest"}
@@ -97,6 +99,9 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
+_MIN_SELF_ASSERT_PARTS = 2
+
+
 def _is_assertion_call(node: ast.Call) -> bool:
     """Return True if ``node`` represents a unittest or pytest assertion call."""
     dotted = _dotted_name(node.func)
@@ -104,7 +109,7 @@ def _is_assertion_call(node: ast.Call) -> bool:
         return False
     parts = dotted.split(".")
     leaf = parts[-1]
-    if len(parts) >= 2 and parts[-2] == "self" and leaf.startswith("assert"):
+    if len(parts) >= _MIN_SELF_ASSERT_PARTS and parts[-2] == "self" and leaf.startswith("assert"):
         return True
     return dotted in {"pytest.raises", "pytest.warns"}
 
@@ -356,34 +361,33 @@ def run_evidence(
                     "path": path,
                 }
             )
+        elif is_py:
+            source_old_path = old_path or path
+            try:
+                before = analyze_python_source(
+                    show_file_at_rev(repo_root, base_sha, source_old_path)
+                )
+                after = analyze_python_source(show_file_at_rev(repo_root, head_sha, path))
+            except (GitError, SyntaxError) as exc:
+                return CommandResult(
+                    command="evidence",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={},
+                    errors=({"code": "evidence.parse_error", "message": f"{path}: {exc}"},),
+                )
+            file_diff = diff_file_summaries(before, after)
+            modified_files[path] = file_diff
+            if file_diff["weakened"]:
+                errors.append(
+                    {
+                        "code": "evidence.tamper_detected",
+                        "message": f"Potential test weakening detected in {path}.",
+                        "path": path,
+                    }
+                )
         else:
-            if is_py:
-                source_old_path = old_path or path
-                try:
-                    before = analyze_python_source(
-                        show_file_at_rev(repo_root, base_sha, source_old_path)
-                    )
-                    after = analyze_python_source(show_file_at_rev(repo_root, head_sha, path))
-                except (GitError, SyntaxError) as exc:
-                    return CommandResult(
-                        command="evidence",
-                        status="error",
-                        exit_code=EXIT_ERROR,
-                        data={},
-                        errors=({"code": "evidence.parse_error", "message": f"{path}: {exc}"},),
-                    )
-                file_diff = diff_file_summaries(before, after)
-                modified_files[path] = file_diff
-                if file_diff["weakened"]:
-                    errors.append(
-                        {
-                            "code": "evidence.tamper_detected",
-                            "message": f"Potential test weakening detected in {path}.",
-                            "path": path,
-                        }
-                    )
-            else:
-                modified_gate_files.append(path)
+            modified_gate_files.append(path)
 
     data: dict[str, Any] = {
         "base_sha": base_sha,

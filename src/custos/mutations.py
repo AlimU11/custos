@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
 from custos._git import GitError, require_clean_checkout
-from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos.config import CustosConfig
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from custos.config import CustosConfig
 
 MutationOutcome = Literal["KILLED", "SURVIVED", "INVALID", "INCONCLUSIVE"]
 
@@ -114,7 +117,7 @@ def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
     """
     try:
         baseline_actual = case.baseline_fn()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return MutationCaseResult(
             name=case.name,
             outcome="INVALID",
@@ -132,7 +135,7 @@ def evaluate_mutation_case(case: MutationCase) -> MutationCaseResult:
 
     try:
         mutated_actual = case.mutated_fn()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         exc_payload = {"exception": type(exc).__name__, "message": str(exc)}
         if _matches_expected_exception(case.expected_fault, exc):
             return MutationCaseResult(
