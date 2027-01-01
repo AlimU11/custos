@@ -81,6 +81,29 @@ class RiskDowngradeError(ValueError):
 
 
 @dataclass(frozen=True)
+class ExampleHandlerConfig:
+    """Configuration for a pluggable Markdown documentation example handler.
+
+    Attributes
+    ----------
+    language : str
+        Markdown fenced code block language tag (e.g. ``"yaml"``).
+    command : tuple[str, ...]
+        Argv template supporting ``{python}``, ``{mode}``, ``{example}``,
+        ``{source_file}``, and ``{block_index}``.
+    modes : tuple[str, ...]
+        Allowed execution modes (e.g. ``("validate", "compile", "execute", "expect_error")``).
+    default_mode : str
+        Fallback mode used when a fenced block omits ``custos:mode=<mode>``.
+    """
+
+    language: str
+    command: tuple[str, ...]
+    modes: tuple[str, ...] = ("validate",)
+    default_mode: str = "validate"
+
+
+@dataclass(frozen=True)
 class HygieneConfig:
     """Configuration for ``custos hygiene`` checks.
 
@@ -97,7 +120,9 @@ class HygieneConfig:
     wheel_packages : tuple[str, ...]
         Optional relative package directories or workspace members for wheel checks.
     docs_examples : tuple[str, ...]
-        Markdown documentation files whose Python code blocks are executed.
+        Markdown documentation files whose fenced code blocks are verified.
+    example_handlers : tuple[ExampleHandlerConfig, ...]
+        Optional pluggable handlers for non-Python or custom Markdown code blocks.
     import_boundaries : bool
         Whether to invoke the optional ``tach`` import-boundary adapter.
     """
@@ -108,6 +133,7 @@ class HygieneConfig:
     wheel_import_check: bool = False
     wheel_packages: tuple[str, ...] = ()
     docs_examples: tuple[str, ...] = ()
+    example_handlers: tuple[ExampleHandlerConfig, ...] = ()
     import_boundaries: bool = False
 
 
@@ -137,6 +163,8 @@ class CustosConfig:
         Glob patterns identifying test, fixture, and gate files for evidence review.
     freeze_instances : bool
         Whether ``custos plan`` collects and freezes parameterized pytest instances by default.
+    profiles_dir : str
+        Relative directory path containing consumer-defined acceptance profile YAML files.
     """
 
     runner: str = "pytest"
@@ -149,6 +177,7 @@ class CustosConfig:
     skills_target: str = ".agents/skills"
     evidence_paths: tuple[str, ...] = DEFAULT_EVIDENCE_PATHS
     freeze_instances: bool = False
+    profiles_dir: str = ".custos/profiles"
 
 
 def tier_rank(tier: str) -> int:
@@ -365,6 +394,9 @@ def load_config(repo_root: Path) -> CustosConfig:
         field_name="freeze_instances",
         default=False,
     )
+    profiles_dir = custos_raw.get("profiles_dir", ".custos/profiles")
+    if not isinstance(profiles_dir, str) or not profiles_dir.strip():
+        raise ConfigError("[tool.custos].profiles_dir must be a non-empty string.")
 
     default_tier = custos_raw.get("default_tier", "R2")
     if not isinstance(default_tier, str):
@@ -435,6 +467,39 @@ def load_config(repo_root: Path) -> CustosConfig:
         field_name="hygiene.docs_examples",
         default=(),
     )
+    raw_handlers = raw_hygiene.get("example_handlers", [])
+    if not isinstance(raw_handlers, list):
+        raise ConfigError("[tool.custos.hygiene].example_handlers must be a list of tables.")
+    example_handlers_list: list[ExampleHandlerConfig] = []
+    for entry in raw_handlers:
+        if not isinstance(entry, dict):
+            raise ConfigError("[tool.custos.hygiene.example_handlers] entries must be tables.")
+        lang = entry.get("language")
+        cmd = entry.get("command")
+        if not isinstance(lang, str) or not lang.strip():
+            raise ConfigError("example_handlers.language must be a non-empty string.")
+        if (
+            not isinstance(cmd, list)
+            or not cmd
+            or not all(isinstance(part, str) and part for part in cmd)
+        ):
+            raise ConfigError("example_handlers.command must be a non-empty list of strings.")
+        modes = _as_str_tuple(
+            entry.get("modes"),
+            field_name="hygiene.example_handlers.modes",
+            default=("validate",),
+        )
+        default_mode = entry.get("default_mode", modes[0] if modes else "validate")
+        if not isinstance(default_mode, str) or not default_mode.strip():
+            raise ConfigError("example_handlers.default_mode must be a non-empty string.")
+        example_handlers_list.append(
+            ExampleHandlerConfig(
+                language=lang.strip().lower(),
+                command=tuple(cmd),
+                modes=modes,
+                default_mode=default_mode.strip(),
+            )
+        )
     import_boundaries = _as_bool(
         raw_hygiene.get("import_boundaries"),
         field_name="hygiene.import_boundaries",
@@ -448,6 +513,7 @@ def load_config(repo_root: Path) -> CustosConfig:
         wheel_import_check=wheel_import_check,
         wheel_packages=wheel_packages,
         docs_examples=docs_examples,
+        example_handlers=tuple(example_handlers_list),
         import_boundaries=import_boundaries,
     )
 
@@ -462,6 +528,7 @@ def load_config(repo_root: Path) -> CustosConfig:
         skills_target=skills_target,
         evidence_paths=evidence_paths,
         freeze_instances=freeze_instances,
+        profiles_dir=profiles_dir,
     )
 
 
