@@ -982,3 +982,61 @@ suites:
     )
     assert r4_ok.exit_code == EXIT_OK
     assert r4_ok.data["accepted"] is True
+
+
+def test_archive_check_verifies_delta_scenarios_preserved_in_main_specs(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    arch_dir = repo / "openspec" / "changes" / "archive" / "2027-01-01-demo"
+    (arch_dir / "specs" / "example").mkdir(parents=True)
+    (arch_dir / "tasks.md").write_text("- [x] Done\n", encoding="utf-8")
+    (arch_dir / "specs" / "example" / "spec.md").write_text(
+        "# Spec Delta\n\n"
+        "## ADDED Requirements\n\n"
+        "### Requirement: Example Guarantee\n"
+        "The system SHALL uphold example guarantees.\n\n"
+        "#### Scenario: Preserved guarantee\n"
+        "- **WHEN** event A happens\n"
+        "- **THEN** outcome A holds\n\n"
+        "#### Scenario: Lost guarantee\n"
+        "- **WHEN** event B happens\n"
+        "- **THEN** outcome B holds\n",
+        encoding="utf-8",
+    )
+
+    main_spec = repo / "openspec" / "specs" / "example" / "spec.md"
+    main_spec.parent.mkdir(parents=True)
+    main_spec.write_text(
+        "# example Specification\n\n"
+        "## Requirements\n\n"
+        "### Requirement: Example Guarantee\n"
+        "The system SHALL uphold example guarantees.\n\n"
+        "#### Scenario: Preserved guarantee\n"
+        "- **WHEN** event A happens\n"
+        "- **THEN** outcome A holds\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "archive with lost scenario")
+
+    cfg = load_config(repo)
+    lost_res = run_archive_check(repo, cfg, archived="2027-01-01-demo", base=base)
+    assert lost_res.exit_code == EXIT_FAIL
+    assert any(
+        err["code"] == "archive.scenario_lost" and "Lost guarantee" in err["message"]
+        for err in lost_res.errors
+    )
+
+    main_spec.write_text(
+        main_spec.read_text(encoding="utf-8")
+        + "\n#### Scenario: Lost guarantee\n"
+        + "- **WHEN** event B happens\n"
+        + "- **THEN** outcome B holds\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "restore lost scenario in main spec")
+
+    ok_res = run_archive_check(repo, cfg, archived="2027-01-01-demo", base=base)
+    assert ok_res.exit_code == EXIT_OK
