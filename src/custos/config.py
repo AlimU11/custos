@@ -135,6 +135,8 @@ class CustosConfig:
         Default directory path for ``custos skills sync`` and drift checks.
     evidence_paths : tuple[str, ...]
         Glob patterns identifying test, fixture, and gate files for evidence review.
+    freeze_instances : bool
+        Whether ``custos plan`` collects and freezes parameterized pytest instances by default.
     """
 
     runner: str = "pytest"
@@ -146,6 +148,7 @@ class CustosConfig:
     hygiene: HygieneConfig = field(default_factory=HygieneConfig)
     skills_target: str = ".agents/skills"
     evidence_paths: tuple[str, ...] = DEFAULT_EVIDENCE_PATHS
+    freeze_instances: bool = False
 
 
 def tier_rank(tier: str) -> int:
@@ -357,6 +360,11 @@ def load_config(repo_root: Path) -> CustosConfig:
     )
 
     openspec = _as_bool(custos_raw.get("openspec"), field_name="openspec", default=True)
+    freeze_instances = _as_bool(
+        custos_raw.get("freeze_instances"),
+        field_name="freeze_instances",
+        default=False,
+    )
 
     default_tier = custos_raw.get("default_tier", "R2")
     if not isinstance(default_tier, str):
@@ -453,6 +461,7 @@ def load_config(repo_root: Path) -> CustosConfig:
         hygiene=hygiene,
         skills_target=skills_target,
         evidence_paths=evidence_paths,
+        freeze_instances=freeze_instances,
     )
 
 

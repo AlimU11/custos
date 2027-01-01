@@ -10,8 +10,19 @@ from typing import Any
 
 import yaml
 
-from custos._adapters.pytest import check_frozen_tests_executed, run_pytest
+from custos._adapters.pytest import (
+    check_frozen_instances_executed,
+    check_frozen_tests_executed,
+    run_pytest,
+    run_pytest_detailed,
+)
 from custos._adapters.unittest import run_unittest
+from custos._contracts.applicability import (
+    evaluate_obligation_evidence,
+    expand_applicability_matrix,
+)
+from custos._contracts.obligations import ObligationState
+from custos._contracts.traceability import validate_traceability
 from custos._git import (
     GitError,
     list_changed_files,
@@ -19,7 +30,11 @@ from custos._git import (
     resolve_rev,
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos._verification.planning import check_frozen_tests, resolve_trusted_frozen_inventory
+from custos._verification.planning import (
+    check_frozen_tests,
+    resolve_trusted_frozen_instances,
+    resolve_trusted_frozen_inventory,
+)
 from custos._verification.receipts import verify_review_verdict, write_receipt_file
 from custos.config import (
     CustosConfig,
@@ -277,6 +292,7 @@ def run_verify(
     run_local = stage in ("local", "all")
     run_stand = stage in ("stand", "all")
     junit_outcomes: list[tuple[str, str, str]] | None = None
+    detailed_outcomes: list[tuple[str, str, str, str]] | None = None
 
     if rank >= 1:
         ev_res = run_evidence(repo_root, config, base=base_sha, head=head_sha)
@@ -299,9 +315,17 @@ def run_verify(
                     errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
                 )
 
-            tests_ok, test_output, junit_outcomes = run_test_runner(
-                repo_root, config.runner, python_exe
-            )
+            if config.runner == "pytest":
+                tests_ok, test_output, detailed_outcomes = run_pytest_detailed(
+                    repo_root, python_exe
+                )
+                junit_outcomes = [
+                    (cls, base_n, outcome) for cls, base_n, _raw_n, outcome in detailed_outcomes
+                ]
+            else:
+                tests_ok, test_output, junit_outcomes = run_test_runner(
+                    repo_root, config.runner, python_exe
+                )
             local_report = {
                 "runner": config.runner,
                 "python": str(python_exe),
@@ -318,8 +342,9 @@ def run_verify(
                     }
                 )
 
+    plan_sha: str | None = None
     if rank >= _TIER_R2_RANK:
-        frozen_inventory, _plan_sha, plan_errors, is_plan_tool_error = (
+        frozen_inventory, plan_sha, plan_errors, is_plan_tool_error = (
             resolve_trusted_frozen_inventory(
                 repo_root,
                 config,
@@ -375,6 +400,41 @@ def run_verify(
                 exec_violations = check_frozen_tests_executed(frozen_inventory, junit_outcomes)
                 checks["frozen_tests_executed"] = "fail" if exec_violations else "pass"
                 errors.extend(exec_violations)
+
+            frozen_instances, inst_tamper_errors = resolve_trusted_frozen_instances(
+                repo_root,
+                plan_sha=plan_sha,
+                acceptance_doc=acceptance_doc,
+                change=change,
+            )
+            errors.extend(inst_tamper_errors)
+            if frozen_instances and detailed_outcomes is not None:
+                inst_violations = check_frozen_instances_executed(
+                    frozen_instances, detailed_outcomes
+                )
+                checks["frozen_instances_executed"] = "fail" if inst_violations else "pass"
+                errors.extend(inst_violations)
+
+    matrix_summary: dict[str, Any] | None = None
+    if acceptance_doc is not None and isinstance(acceptance_doc.get("requirements"), dict):
+        trace_errors = validate_traceability(repo_root, acceptance_doc, change=change)
+        checks["traceability"] = "fail" if trace_errors else "pass"
+        errors.extend(trace_errors)
+
+        obligations, matrix_schema_errors = expand_applicability_matrix(acceptance_doc)
+        errors.extend(matrix_schema_errors)
+        if obligations and run_local:
+            evidence_list, obl_errors = evaluate_obligation_evidence(obligations, detailed_outcomes)
+            checks["matrix"] = "fail" if (obl_errors or matrix_schema_errors) else "pass"
+            errors.extend(obl_errors)
+            counts = {
+                state.value: sum(1 for ev in evidence_list if ev.state == state)
+                for state in ObligationState
+            }
+            matrix_summary = {
+                "counts": counts,
+                "obligations": [ev.to_dict() for ev in evidence_list],
+            }
 
     if rank >= _TIER_R3_RANK:
         review_doc, review_errors, is_tool_error = verify_review_verdict(
@@ -460,6 +520,8 @@ def run_verify(
         "dual_run_required": rank >= _TIER_R4_RANK,
         "checks": checks,
     }
+    if matrix_summary is not None:
+        data["matrix"] = matrix_summary
 
     if errors:
         result = CommandResult(

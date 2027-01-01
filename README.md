@@ -39,14 +39,14 @@ The distribution is published on PyPI as `custos-legis`; the CLI command (`custo
 ```console
 custos doctor
 custos tier --base BASE
-custos plan <change> --base BASE [--allow-empty-reason "..."]
+custos plan <change> --base BASE [--allow-empty-reason "..."] [--freeze-instances] [--schema-version 1|2]
 custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH]
 custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR]
 custos dual-run --base BASE --trusted-cmd CMD --candidate-cmd CMD [--scenario ARGS ...] [--allow-diff KEY:REASON ...] [--write-receipt PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
-custos evidence --base BASE [--retire-review retire.json]
+custos evidence --base BASE [--retire-review retire.json] [--plan acceptance.yaml]
 custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
-custos mutate [--suite NAME] [--write-receipt PATH]
+custos mutate [--base BASE] [--suite NAME] [--write-receipt PATH]
 custos skills sync [--target .agents/skills] [--force]
 ```
 
@@ -107,7 +107,7 @@ Receipts are unsigned JSON reports bound to exact `base_sha`/`head_sha` pairs an
 
 Release `v0.2.2` (`custos-legis`). Core v0.2 capabilities are implemented and specified under `openspec/specs/`.
 
-> **Note on pytest frozen-test granularity (`0.2.x`):** Frozen-test execution checks verify full module path, class name, and test function identity (`tests/pkg/test_mod.py::test_fn`) so identically named tests in different modules never collide. Enforcement currently operates at test-function granularity; per-parameterized-instance enforcement and applicability matrices are planned for `v0.3.0`.
+> **Note on pytest frozen-test granularity (`schema_version: 1` vs `2`):** `schema_version: 1` verifies full module path, class name, and test function identity (`tests/pkg/test_mod.py::test_fn`) so identically named tests in different modules never collide. Opt-in `schema_version: 2` (`custos plan --freeze-instances` or `[tool.custos].freeze_instances = true`) additionally freezes concrete parameterized pytest nodeids (including dynamic `pytest_generate_tests` instances) and supports OpenSpec `Requirement -> Scenario -> Applicability` matrices with 7-state evidence classification (`PASSED`, `FAILED`, `SKIPPED`, `NOT_COLLECTED`, `ENV_ERROR`, `UNSUPPORTED`, `NOT_APPLICABLE`).
 
 ## License
 

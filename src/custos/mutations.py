@@ -252,6 +252,7 @@ def run_mutate(
     *,
     suite: str | None = None,
     config_path: str | None = None,
+    base: str | None = None,
     write_receipt: str | None = None,
 ) -> CommandResult:
     """Execute a YAML-configured semantic mutation suite on a clean Git checkout.
@@ -266,6 +267,8 @@ def run_mutate(
         Optional suite name inside the YAML file; runs all suites when ``None``.
     config_path : str or None, default=None
         Optional path to the mutation suite YAML (defaults to ``custos.mutations.yaml``).
+    base : str or None, default=None
+        Optional base Git revision recorded as ``base_sha`` in the mutation receipt.
     write_receipt : str or None, default=None
         Optional file path where a SHA-bound JSON receipt will be written.
 
@@ -280,6 +283,7 @@ def run_mutate(
     try:
         require_clean_checkout(repo_root)
         head_sha = resolve_rev(repo_root, "HEAD")
+        base_sha = resolve_rev(repo_root, base) if base is not None else None
     except GitError as exc:
         return CommandResult(
             command="mutate",
@@ -386,12 +390,14 @@ def run_mutate(
         state: sum(1 for r in results if r.outcome == state)
         for state in ("KILLED", "SURVIVED", "INVALID", "INCONCLUSIVE")
     }
-    data = {
+    data: dict[str, Any] = {
         "head_sha": head_sha,
         "suites": selected_names,
         "counts": counts,
         "results": [r.to_dict() for r in results],
     }
+    if base_sha is not None:
+        data["base_sha"] = base_sha
 
     if all_killed:
         result = CommandResult(command="mutate", status="pass", exit_code=EXIT_OK, data=data)
@@ -416,7 +422,7 @@ def run_mutate(
     if write_receipt is not None:
         receipt_path = Path(write_receipt)
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        receipt_payload = {
+        receipt_payload: dict[str, Any] = {
             "schema_version": 1,
             "kind": "mutate",
             "head_sha": head_sha,
@@ -425,6 +431,8 @@ def run_mutate(
             "status": result.status,
             "exit_code": result.exit_code,
         }
+        if base_sha is not None:
+            receipt_payload["base_sha"] = base_sha
         receipt_path.write_text(
             json.dumps(receipt_payload, sort_keys=True, separators=(",", ":")) + "\n",
             encoding="utf-8",

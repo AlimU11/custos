@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from custos._adapters.openspec import check_archived_delta_scenarios
+from custos._contracts.traceability import validate_archived_traceability
 from custos._git import GitError, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos._verification.planning import check_frozen_tests, resolve_trusted_frozen_inventory
@@ -137,6 +138,10 @@ def run_archive_check(
             errors.extend(check_frozen_tests(repo_root, head_sha, frozen_inventory))
 
     errors.extend(check_archived_delta_scenarios(repo_root, arch_path))
+    if arch_acceptance_doc is not None and isinstance(
+        arch_acceptance_doc.get("requirements"), dict
+    ):
+        errors.extend(validate_archived_traceability(repo_root, arch_acceptance_doc))
 
     data = {
         "archived": str(arch_path),
