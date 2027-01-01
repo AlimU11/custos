@@ -9,7 +9,11 @@ from pathlib import Path
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import load_config
 from custos.gate import run_archive_check, run_doctor, run_plan, run_tier, run_verify
-from custos.schemas import PROFILES, load_acceptance_template, load_default_openspec_schema
+from custos.schemas import (
+    PROFILES,
+    load_acceptance_template,
+    load_default_openspec_schema,
+)
 
 
 def _git(repo: Path, *args: str) -> str:

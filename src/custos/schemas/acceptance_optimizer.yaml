@@ -1,0 +1,8 @@
+schema_version: 1
+profile: optimizer
+default_tier: R3
+checks:
+  - semantic_equivalence_against_baseline
+  - worst_case_complexity_bounds
+  - regression_counterexamples
+  - sha_bound_independent_review

@@ -1,0 +1,8 @@
+schema_version: 1
+profile: pure
+default_tier: R2
+checks:
+  - deterministic_outputs
+  - boundary_inputs
+  - negative_counterexamples
+  - no_hidden_io

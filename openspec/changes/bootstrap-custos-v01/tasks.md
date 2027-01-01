@@ -10,9 +10,9 @@
 - [x] 2.3 Add `tests/test_evidence.py` and `tests/test_mutations.py` covering positive and adversarial counterexamples.
 
 ## 3. Risk-Gated OpenSpec Verification (`gate`)
-- [ ] 3.1 Bundle default OpenSpec schema and profiled `acceptance.yaml` templates (`pure`, `io`, `storage`, `optimizer`, `cli`) under `src/custos/schemas/`.
-- [ ] 3.2 Implement `src/custos/gate.py` for `doctor`, `tier`, `plan` (append-only AST test freeze), `verify` (`R0`–`R4`, SHA-bound `review.json` for `R3+`, `pytest`/`unittest` subprocess adapters), and `archive-check`.
-- [ ] 3.3 Add Stage-0 self-tests in `tests/test_gate.py` using isolated temporary Git repositories for parent-root rejection, risk downgrade, frozen-test weakening, stale `review.json`, and dirty checkouts.
+- [x] 3.1 Bundle default OpenSpec schema and profiled `acceptance.yaml` templates (`pure`, `io`, `storage`, `optimizer`, `cli`) under `src/custos/schemas/`.
+- [x] 3.2 Implement `src/custos/gate.py` for `doctor`, `tier`, `plan` (append-only AST test freeze), `verify` (`R0`–`R4`, SHA-bound `review.json` for `R3+`, `pytest`/`unittest` subprocess adapters), and `archive-check`.
+- [x] 3.3 Add Stage-0 self-tests in `tests/test_gate.py` using isolated temporary Git repositories for parent-root rejection, risk downgrade, frozen-test weakening, stale `review.json`, and dirty checkouts.
 
 ## 4. Hygiene Checks and Bundled Skill Pack
 - [ ] 4.1 Implement `src/custos/hygiene.py` for public NumPy docstring AST checks, forbidden-regex leak scanning, isolated wheel import checks, documentation example execution, and opt-in `tach` subprocess adapter.

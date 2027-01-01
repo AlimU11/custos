@@ -1,0 +1,23 @@
+name: spec-driven
+version: 1
+description: Default risk-tiered OpenSpec workflow bundled with custos.
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    required: true
+  - id: specs
+    generates: specs/**/*.md
+    requires: [proposal]
+    required: true
+  - id: design
+    generates: design.md
+    requires: [proposal]
+    required: true
+  - id: acceptance
+    generates: acceptance.yaml
+    requires: [specs, design]
+    required: false
+  - id: tasks
+    generates: tasks.md
+    requires: [specs, design]
+    required: true

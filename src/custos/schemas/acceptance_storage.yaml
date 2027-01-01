@@ -1,0 +1,9 @@
+schema_version: 1
+profile: storage
+default_tier: R3
+checks:
+  - durability_and_atomicity
+  - idempotent_replay
+  - locking_and_concurrency
+  - migration_rollback_safety
+  - sha_bound_independent_review

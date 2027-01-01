@@ -1,0 +1,8 @@
+schema_version: 1
+profile: io
+default_tier: R2
+checks:
+  - error_handling_and_retries
+  - timeout_and_cancellation
+  - resource_cleanup
+  - malformed_payload_rejection

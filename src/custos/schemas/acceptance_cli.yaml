@@ -1,0 +1,8 @@
+schema_version: 1
+profile: cli
+default_tier: R2
+checks:
+  - deterministic_json_stdout
+  - uniform_exit_codes_0_1_2
+  - invalid_argument_handling
+  - clean_checkout_enforcement
