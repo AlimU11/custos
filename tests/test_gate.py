@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import TYPE_CHECKING
+import sys
+from pathlib import Path
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import load_config
@@ -14,9 +15,6 @@ from custos.schemas import (
     load_acceptance_template,
     load_default_openspec_schema,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -273,3 +271,33 @@ def test_verify_and_archive_check_reject_dirty_checkout_and_incomplete_archive(
     dirty_res = run_verify(repo, cfg, base=base)
     assert dirty_res.exit_code == EXIT_ERROR
     assert dirty_res.errors[0]["code"] == "git.dirty_checkout"
+
+
+def test_verify_uses_configured_runner_python_and_errors_when_missing(tmp_path: Path) -> None:
+    repo = _init_project(tmp_path, runner="unittest")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "skills" / "demo").mkdir(parents=True)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_ok.py").write_text(
+        "import unittest\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add r1 skill and test")
+
+    cfg = load_config(repo)
+    ok = run_verify(repo, cfg, base=base, declared_tier="R1", runner_python=sys.executable)
+    assert ok.exit_code == EXIT_OK
+    assert ok.data["checks"]["tests"]["python"] == str(Path(sys.executable).resolve())
+
+    missing = run_verify(
+        repo,
+        cfg,
+        base=base,
+        declared_tier="R1",
+        runner_python=str(tmp_path / "no-such-python"),
+    )
+    assert missing.exit_code == EXIT_ERROR
+    assert missing.errors[0]["code"] == "tests.runner_python_missing"

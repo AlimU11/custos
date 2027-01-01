@@ -150,3 +150,40 @@ suites:
     dirty = run_mutate(repo, CustosConfig(), suite="core")
     assert dirty.exit_code == EXIT_ERROR
     assert dirty.errors[0]["code"] == "git.dirty_checkout"
+
+
+def test_mutations_enforce_strict_type_equality_and_reject_identical_vectors() -> None:
+    # True must NOT equal 1 in baseline or fault comparison.
+    bool_vs_int_baseline = evaluate_mutation_case(
+        MutationCase(
+            name="bool-vs-int-baseline",
+            expected_healthy=True,
+            expected_fault=False,
+            baseline_fn=lambda: 1,
+            mutated_fn=lambda: False,
+        )
+    )
+    assert bool_vs_int_baseline.outcome == "INVALID"
+
+    bool_vs_int_fault = evaluate_mutation_case(
+        MutationCase(
+            name="bool-vs-int-fault",
+            expected_healthy={"ok": True},
+            expected_fault={"ok": False},
+            baseline_fn=lambda: {"ok": True},
+            mutated_fn=lambda: {"ok": 0},
+        )
+    )
+    assert bool_vs_int_fault.outcome == "INCONCLUSIVE"
+
+    # Identical expected_healthy and expected_fault must classify as INVALID, never KILLED.
+    identical_vectors = evaluate_mutation_case(
+        MutationCase(
+            name="identical-vectors",
+            expected_healthy={"val": 10},
+            expected_fault={"val": 10},
+            baseline_fn=lambda: {"val": 10},
+            mutated_fn=lambda: {"val": 10},
+        )
+    )
+    assert identical_vectors.outcome == "INVALID"

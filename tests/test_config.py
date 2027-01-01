@@ -71,6 +71,24 @@ import_boundaries = true
     assert cfg.hygiene.import_boundaries is True
 
 
+def test_load_config_parses_runner_python_and_wheel_packages(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.custos]
+runner = "pytest"
+runner_python = ".venv/bin/python"
+
+[tool.custos.hygiene]
+wheel_import_check = true
+wheel_packages = ["packages/alpha", "packages/beta"]
+""".strip(),
+        encoding="utf-8",
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.runner_python == ".venv/bin/python"
+    assert cfg.hygiene.wheel_packages == ("packages/alpha", "packages/beta")
+
+
 @pytest.mark.parametrize(
     "toml_body",
     [

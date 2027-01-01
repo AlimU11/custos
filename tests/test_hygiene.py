@@ -11,6 +11,7 @@ from custos.hygiene import (
     check_docs_examples,
     check_forbidden_patterns,
     check_numpy_docstrings,
+    check_wheel_import,
     run_hygiene,
 )
 
@@ -127,3 +128,56 @@ def test_run_hygiene_combines_requested_checks(tmp_path: Path) -> None:
     (pkg / "oops.py").write_text("def f(a):\n    return a\n", encoding="utf-8")
     fail = run_hygiene(tmp_path, cfg, docs=True)
     assert fail.exit_code == EXIT_FAIL
+
+
+def test_workspace_wheel_check_builds_and_imports_paired_packages(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.uv.workspace]
+members = ["packages/*"]
+""".strip(),
+        encoding="utf-8",
+    )
+
+    pkg_a = tmp_path / "packages" / "alpha"
+    (pkg_a / "src" / "alpha").mkdir(parents=True)
+    (pkg_a / "pyproject.toml").write_text(
+        """
+[build-system]
+requires = ["uv_build>=0.6,<1"]
+build-backend = "uv_build"
+
+[project]
+name = "alpha"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+""".strip(),
+        encoding="utf-8",
+    )
+    (pkg_a / "src" / "alpha" / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+    pkg_b = tmp_path / "packages" / "beta"
+    (pkg_b / "src" / "beta").mkdir(parents=True)
+    (pkg_b / "pyproject.toml").write_text(
+        """
+[build-system]
+requires = ["uv_build>=0.6,<1"]
+build-backend = "uv_build"
+
+[project]
+name = "beta"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["alpha>=0.1.0"]
+""".strip(),
+        encoding="utf-8",
+    )
+    (pkg_b / "src" / "beta" / "__init__.py").write_text(
+        "import alpha\nDOUBLED = alpha.VALUE * 2\n",
+        encoding="utf-8",
+    )
+
+    violations, is_tool_err = check_wheel_import(tmp_path)
+    assert is_tool_err is False
+    assert violations == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -156,3 +157,65 @@ def test_evidence_rejects_dirty_checkout(tmp_path: Path) -> None:
     res = run_evidence(repo, CustosConfig(), base=base)
     assert res.exit_code == EXIT_ERROR
     assert res.errors[0]["code"] == "git.dirty_checkout"
+
+
+def test_evidence_allows_deleted_tests_only_with_sha_bound_retire_review(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    (repo / "tests").mkdir()
+    legacy = repo / "tests" / "test_legacy.py"
+    legacy.write_text("def test_old():\n    assert 1 == 1\n", encoding="utf-8")
+    keep = repo / "tests" / "test_keep.py"
+    keep.write_text(
+        "def test_stay():\n    assert 2 == 2\n\ndef test_retire_me():\n    assert 3 == 3\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "base tests")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    legacy.unlink()
+    keep.write_text("def test_stay():\n    assert 2 == 2\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "retire legacy tests")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    # Without retirement review, deletion fails.
+    no_review = run_evidence(repo, CustosConfig(), base=base)
+    assert no_review.exit_code == EXIT_FAIL
+
+    # Stale SHA review is rejected.
+    stale = tmp_path / "stale_retire.json"
+    stale.write_text(
+        json.dumps(
+            {
+                "base_sha": base,
+                "reviewed_sha": base,
+                "verdict": "pass",
+                "retired_files": ["tests/test_legacy.py"],
+                "retired_tests": {"tests/test_keep.py": ["test_retire_me"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    stale_res = run_evidence(repo, CustosConfig(), base=base, retire_review_path=str(stale))
+    assert stale_res.exit_code == EXIT_FAIL
+    assert any(err["code"] == "review.sha_mismatch" for err in stale_res.errors)
+
+    # Exact SHA-bound review allows explicitly retired file and test.
+    valid = tmp_path / "valid_retire.json"
+    valid.write_text(
+        json.dumps(
+            {
+                "base_sha": base,
+                "reviewed_sha": head,
+                "verdict": "pass",
+                "retired_files": ["tests/test_legacy.py"],
+                "retired_tests": {"tests/test_keep.py": ["test_retire_me"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ok_res = run_evidence(repo, CustosConfig(), base=base, retire_review_path=str(valid))
+    assert ok_res.exit_code == EXIT_OK
+    assert ok_res.data["retired"]["files"] == ["tests/test_legacy.py"]
+    assert ok_res.data["retired"]["tests"] == {"tests/test_keep.py": ["test_retire_me"]}
