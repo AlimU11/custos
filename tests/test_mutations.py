@@ -8,7 +8,12 @@ from pathlib import Path
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import CustosConfig
-from custos.mutations import MutationCase, evaluate_mutation_case, evaluate_suite, run_mutate
+from custos.mutations import (
+    MutationCase,
+    evaluate_mutation_case,
+    evaluate_suite,
+    run_mutate,
+)
 
 
 def _git(repo: Path, *args: str) -> str:

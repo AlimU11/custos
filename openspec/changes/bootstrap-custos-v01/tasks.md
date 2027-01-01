@@ -5,9 +5,9 @@
 - [x] 1.2 Implement `src/custos/cli.py` with uniform JSON/text formatting and exit codes (`0`/`1`/`2`) across `doctor`, `tier`, `plan`, `verify`, `archive-check`, `evidence`, `hygiene`, `mutate`, and `skills`.
 
 ## 2. AST Evidence Review and Semantic Mutation Oracle
-- [ ] 2.1 Implement `src/custos/evidence.py` for non-importing Git-object AST diffing (`pytest` and `unittest`), including assertion-body modification detection, suppressions, and test doubles.
-- [ ] 2.2 Implement `src/custos/mutations.py` with 4-state (`KILLED`, `SURVIVED`, `INVALID`, `INCONCLUSIVE`) classification and clean-checkout enforcement.
-- [ ] 2.3 Add `tests/test_evidence.py` and `tests/test_mutations.py` covering positive and adversarial counterexamples.
+- [x] 2.1 Implement `src/custos/evidence.py` for non-importing Git-object AST diffing (`pytest` and `unittest`), including assertion-body modification detection, suppressions, and test doubles.
+- [x] 2.2 Implement `src/custos/mutations.py` with 4-state (`KILLED`, `SURVIVED`, `INVALID`, `INCONCLUSIVE`) classification and clean-checkout enforcement.
+- [x] 2.3 Add `tests/test_evidence.py` and `tests/test_mutations.py` covering positive and adversarial counterexamples.
 
 ## 3. Risk-Gated OpenSpec Verification (`gate`)
 - [ ] 3.1 Bundle default OpenSpec schema and profiled `acceptance.yaml` templates (`pure`, `io`, `storage`, `optimizer`, `cli`) under `src/custos/schemas/`.
