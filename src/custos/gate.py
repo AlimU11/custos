@@ -40,6 +40,8 @@ from custos.schemas import load_acceptance_template
 from custos.skills import inspect_skills_status
 
 _UNCHECKED_TASK_RE = re.compile(r"^\s*[-*]\s+\[\s\]", re.MULTILINE)
+_SCENARIO_HEADING_RE = re.compile(r"^####\s+Scenario:\s*(.+?)\s*$")
+_DELTA_SECTION_RE = re.compile(r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$")
 _TIER_R2_RANK = 2
 _TIER_R3_RANK = 3
 _TIER_R4_RANK = 4
@@ -1515,6 +1517,75 @@ def run_accept(
     return CommandResult(command="accept", status="pass", exit_code=EXIT_OK, data=data)
 
 
+def _extract_delta_scenarios(spec_text: str) -> list[str]:
+    """Extract ``#### Scenario:`` names under ADDED or MODIFIED Requirements sections."""
+    active_section: str | None = None
+    scenarios: list[str] = []
+    for line in spec_text.splitlines():
+        sec_match = _DELTA_SECTION_RE.match(line.strip())
+        if sec_match is not None:
+            active_section = sec_match.group(1)
+            continue
+        if line.startswith("## "):
+            active_section = None
+            continue
+        if active_section in ("ADDED", "MODIFIED"):
+            scen_match = _SCENARIO_HEADING_RE.match(line.strip())
+            if scen_match is not None:
+                scenarios.append(scen_match.group(1))
+    return scenarios
+
+
+def _extract_all_scenarios(spec_text: str) -> set[str]:
+    """Extract all ``#### Scenario:`` names from a main OpenSpec specification."""
+    return {
+        m.group(1)
+        for line in spec_text.splitlines()
+        if (m := _SCENARIO_HEADING_RE.match(line.strip())) is not None
+    }
+
+
+def _check_archived_delta_scenarios(repo_root: Path, arch_path: Path) -> list[dict[str, Any]]:
+    """Verify every ADDED/MODIFIED delta scenario exists in ``openspec/specs/``."""
+    specs_dir = arch_path / "specs"
+    if not specs_dir.is_dir():
+        return []
+    violations: list[dict[str, Any]] = []
+    for delta_file in sorted(specs_dir.rglob("spec.md")):
+        rel_spec = delta_file.relative_to(specs_dir)
+        expected = _extract_delta_scenarios(delta_file.read_text(encoding="utf-8"))
+        if not expected:
+            continue
+        main_spec = repo_root / "openspec" / "specs" / rel_spec
+        if not main_spec.is_file():
+            violations.append(
+                {
+                    "code": "archive.scenario_lost",
+                    "capability": rel_spec.parent.as_posix(),
+                    "message": (
+                        f"Main spec missing for archived delta {rel_spec.as_posix()}: "
+                        f"lost scenarios {expected}."
+                    ),
+                }
+            )
+            continue
+        present = _extract_all_scenarios(main_spec.read_text(encoding="utf-8"))
+        violations.extend(
+            {
+                "code": "archive.scenario_lost",
+                "capability": rel_spec.parent.as_posix(),
+                "scenario": scenario,
+                "message": (
+                    f"Archived delta scenario '{scenario}' is missing from "
+                    f"openspec/specs/{rel_spec.as_posix()}."
+                ),
+            }
+            for scenario in expected
+            if scenario not in present
+        )
+    return violations
+
+
 def run_archive_check(
     repo_root: Path,
     config: CustosConfig,
@@ -1630,6 +1701,8 @@ def run_archive_check(
         errors.extend(plan_errors)
         if frozen_inventory is not None:
             errors.extend(_check_frozen_tests(repo_root, head_sha, frozen_inventory))
+
+    errors.extend(_check_archived_delta_scenarios(repo_root, arch_path))
 
     data = {
         "archived": str(arch_path),

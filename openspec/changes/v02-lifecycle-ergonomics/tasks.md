@@ -17,12 +17,12 @@
 
 ## 4. OpenSpec Delta Scenario Preservation in `archive-check`
 
-- [ ] 4.1 Freeze independent tests in `tests/test_gate.py` covering `custos archive-check` passing when all `ADDED`/`MODIFIED` delta scenarios exist in `openspec/specs/` and failing with `archive.scenario_lost` when a scenario or capability spec is missing; verify tests fail before implementation.
-- [ ] 4.2 Implement delta-to-main scenario verification in `run_archive_check` (`src/custos/gate.py`) and verify `pytest tests/test_gate.py` passes.
+- [x] 4.1 Freeze independent tests in `tests/test_gate.py` covering `custos archive-check` passing when all `ADDED`/`MODIFIED` delta scenarios exist in `openspec/specs/` and failing with `archive.scenario_lost` when a scenario or capability spec is missing; verify tests fail before implementation.
+- [x] 4.2 Implement delta-to-main scenario verification in `run_archive_check` (`src/custos/gate.py`) and verify `pytest tests/test_gate.py` passes.
 
 ## 5. Full Verification and Release Readiness
 
-- [ ] 5.1 Run full static, unit, and dogfooding checks (`ruff check .`, `ty check --error-on-warning`, `pytest`, `custos doctor`, `custos hygiene --docs --leaks --wheel --examples`, `custos evidence --base master`) and verify all exit `0`.
+- [x] 5.1 Run full static, unit, and dogfooding checks (`ruff check .`, `ty check --error-on-warning`, `pytest`, `custos doctor`, `custos hygiene --docs --leaks --wheel --examples`, `custos evidence --base master`) and verify all exit `0`.
 
 ## Workflow follow-up
 
