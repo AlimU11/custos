@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK
 from custos.config import load_config
@@ -15,6 +16,9 @@ from custos.schemas import (
     load_acceptance_template,
     load_default_openspec_schema,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -295,7 +299,7 @@ def test_verify_uses_configured_runner_python_and_errors_when_missing(tmp_path: 
     cfg = load_config(repo)
     ok = run_verify(repo, cfg, base=base, declared_tier="R1", runner_python=sys.executable)
     assert ok.exit_code == EXIT_OK
-    assert ok.data["checks"]["tests"]["python"] == str(Path(sys.executable).resolve())
+    assert ok.data["checks"]["tests"]["python"] == os.path.abspath(sys.executable)  # noqa: PTH100
 
     missing = run_verify(
         repo,
@@ -636,7 +640,11 @@ def test_verify_pytest_rejects_skipped_or_uncollected_frozen_test(tmp_path: Path
         repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
     )
     assert skip_res.exit_code == EXIT_FAIL
-    assert any(err["code"] == "tests.frozen_not_executed" for err in skip_res.errors)
+    assert skip_res.data["checks"]["tests"]["passed"] is True
+    assert any(
+        err["code"] == "tests.frozen_not_executed" and err.get("outcome") == "skipped"
+        for err in skip_res.errors
+    )
 
     # Runtime conftest deselection: pytest runs another test, frozen test is not collected!
     (repo / "tests" / "test_other.py").write_text(
@@ -655,7 +663,11 @@ def test_verify_pytest_rejects_skipped_or_uncollected_frozen_test(tmp_path: Path
         repo, cfg, change="demo", base=base, frozen=plan_sha, runner_python=sys.executable
     )
     assert uncollected_res.exit_code == EXIT_FAIL
-    assert any(err["code"] == "tests.frozen_not_executed" for err in uncollected_res.errors)
+    assert uncollected_res.data["checks"]["tests"]["passed"] is True
+    assert any(
+        err["code"] == "tests.frozen_not_executed" and err.get("outcome") == "not_collected"
+        for err in uncollected_res.errors
+    )
 
     # Removing the conftest sabotage allows the frozen test to execute and pass.
     conftest.write_text("# clean conftest\n", encoding="utf-8")

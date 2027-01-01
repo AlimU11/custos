@@ -513,23 +513,27 @@ def _resolve_runner_python(
     config: CustosConfig,
     override: str | None = None,
 ) -> tuple[Path | None, str | None]:
-    """Resolve the Python interpreter used to run target repository tests."""
+    """Resolve the Python interpreter used to run target repository tests.
+
+    Preserves symlinks (via ``os.path.abspath`` rather than ``Path.resolve``)
+    so POSIX virtual environments locate ``pyvenv.cfg`` via ``argv[0]``.
+    """
     explicit = override or config.runner_python
     if explicit is not None:
         candidate = Path(explicit)
         if not candidate.is_absolute():
             candidate = repo_root / candidate
-        resolved = candidate.resolve()
-        if not resolved.is_file():
-            return None, f"Configured runner_python not found: {resolved}"
-        return resolved, None
+        normalized = Path(os.path.abspath(candidate))  # noqa: PTH100
+        if not normalized.is_file():
+            return None, f"Configured runner_python not found: {normalized}"
+        return normalized, None
 
     for rel in (Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
         venv_py = repo_root / rel
         if venv_py.is_file():
-            return venv_py.resolve(), None
+            return Path(os.path.abspath(venv_py)), None  # noqa: PTH100
 
-    return Path(sys.executable).resolve(), None
+    return Path(os.path.abspath(sys.executable)), None  # noqa: PTH100
 
 
 def _resolve_trusted_frozen_inventory(
