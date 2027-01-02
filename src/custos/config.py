@@ -163,6 +163,8 @@ class CustosConfig:
         Glob patterns identifying test, fixture, and gate files for evidence review.
     freeze_instances : bool
         Whether ``custos plan`` collects and freezes parameterized pytest instances by default.
+    freeze_dependencies : bool
+        Whether ``custos plan`` freezes fixtures and helpers referenced by frozen tests.
     profiles_dir : str
         Relative directory path containing consumer-defined acceptance profile YAML files.
     """
@@ -177,6 +179,7 @@ class CustosConfig:
     skills_target: str = ".agents/skills"
     evidence_paths: tuple[str, ...] = DEFAULT_EVIDENCE_PATHS
     freeze_instances: bool = False
+    freeze_dependencies: bool = False
     profiles_dir: str = ".custos/profiles"
 
 
@@ -394,6 +397,11 @@ def load_config(repo_root: Path) -> CustosConfig:
         field_name="freeze_instances",
         default=False,
     )
+    freeze_dependencies = _as_bool(
+        custos_raw.get("freeze_dependencies"),
+        field_name="freeze_dependencies",
+        default=False,
+    )
     profiles_dir = custos_raw.get("profiles_dir", ".custos/profiles")
     if not isinstance(profiles_dir, str) or not profiles_dir.strip():
         raise ConfigError("[tool.custos].profiles_dir must be a non-empty string.")
@@ -528,6 +536,7 @@ def load_config(repo_root: Path) -> CustosConfig:
         skills_target=skills_target,
         evidence_paths=evidence_paths,
         freeze_instances=freeze_instances,
+        freeze_dependencies=freeze_dependencies,
         profiles_dir=profiles_dir,
     )
 

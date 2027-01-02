@@ -31,6 +31,7 @@ from custos._git import (
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos._verification.planning import (
+    check_frozen_dependencies_at_rev,
     check_frozen_tests,
     resolve_trusted_acceptance_doc,
     resolve_trusted_frozen_instances,
@@ -433,6 +434,18 @@ def run_verify(
                 )
                 checks["frozen_instances_executed"] = "fail" if inst_violations else "pass"
                 errors.extend(inst_violations)
+
+            raw_frozen_deps = (
+                trusted_acceptance_doc.get("frozen_dependencies")
+                if trusted_acceptance_doc is not None
+                else None
+            )
+            if isinstance(raw_frozen_deps, dict) and raw_frozen_deps:
+                dep_violations = check_frozen_dependencies_at_rev(
+                    repo_root, head_sha, raw_frozen_deps
+                )
+                checks["frozen_dependencies"] = "fail" if dep_violations else "pass"
+                errors.extend(dep_violations)
 
     matrix_summary: dict[str, Any] | None = None
     if trusted_acceptance_doc is not None and isinstance(
