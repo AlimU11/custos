@@ -35,11 +35,15 @@ The distribution is published on PyPI as `custos-legis`; the CLI command (`custo
 ## CLI overview
 
 ```console
+custos init [--profile pure|cli|io|storage|optimizer] [--openspec] [--sync-skills] [--force]
 custos doctor
 custos tier --base BASE
 custos plan <change> --base BASE [--allow-empty-reason "..."] [--freeze-instances] [--freeze-dependencies] [--verify-red --change-type bugfix|feature|refactor] [--schema-version 1|2]
 custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH] [--attestation-key-env VAR]
+custos attest <receipt> [--output PATH] [--base BASE] [--head HEAD] [--attestation-key-env VAR]
 custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR] [--require-attestation] [--enforce-independent-review]
+custos explain [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR] [--require-attestation] [--format json|text]
+custos validate <path> [--kind auto|acceptance|profile|review|receipt|scenarios]
 custos dual-run --base BASE --trusted-cmd CMD --candidate-cmd CMD [--scenario ARGS ...] [--scenarios-file PATH] [--allow-diff KEY:REASON ...] [--write-receipt PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json] [--plan acceptance.yaml]
@@ -93,9 +97,38 @@ effective, floor, _ = resolve_effective_tier(["docs/intro.md"], cfg, declared="R
 assert floor == "R0" and effective == "R1"
 ```
 
-## Stage receipts and `R4` `dual_run` schema
+## Stage receipts, two-phase CI attestation, and `R4` `dual_run` schema
 
-`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, `custos dual-run --write-receipt PATH`, and `custos hygiene --write-receipt PATH` emit SHA-bound JSON receipts with embedded `provenance` (`custos_version`, `producer`, optional `ci_run_id`) consumed by `custos accept`. When `CUSTOS_ATTESTATION_KEY` (or `--attestation-key-env`) is set, receipts are signed with HMAC-SHA256 using the Python standard library; `custos accept --require-attestation` verifies every receipt signature before acceptance. Candidate-executing subprocesses (`pytest`, `unittest`, `stand_commands`, `hygiene`, `mutate`, and RED-phase runs) have the configured attestation key environment variables stripped before launch; for untrusted external pull requests in CI, keep signing credentials on a separate trusted job/stage rather than sharing a runner with candidate code.
+`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, `custos dual-run --write-receipt PATH`, and `custos hygiene --write-receipt PATH` emit SHA-bound JSON receipts with embedded `provenance` (`custos_version`, `producer`, optional `ci_run_id`, `actor`, `trust_boundary`) consumed by `custos accept` and `custos explain`. When `CUSTOS_ATTESTATION_KEY` (or `--attestation-key-env`) is set inline during receipt generation, receipts are signed with HMAC-SHA256 and marked `trust_boundary: "inline"`. Every non-Git subprocess spawned by `custos` (`plan`, `verify`, `dual-run`, `hygiene`, `mutate`) strips both `CUSTOS_ATTESTATION_KEY` and any configured custom `attestation_key_env` before launch.
+
+For stronger CI isolation on untrusted pull requests, split candidate execution and receipt signing across two CI jobs so candidate code never runs in an environment that holds `CUSTOS_ATTESTATION_KEY`:
+
+```yaml
+jobs:
+  verify-untrusted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: custos verify --base origin/main --stage local --write-receipt receipts/verify.json
+      - uses: actions/upload-artifact@v4
+        with: { name: custos-receipts, path: receipts/ }
+
+  attest-and-accept:
+    needs: verify-untrusted
+    runs-on: ubuntu-latest
+    env:
+      CUSTOS_ATTESTATION_KEY: ${{ secrets.CUSTOS_ATTESTATION_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v4
+        with: { name: custos-receipts, path: receipts/ }
+      - run: custos attest receipts/verify.json --base origin/main
+      - run: custos accept --base origin/main --receipt-dir receipts --require-attestation
+```
+
+`custos attest` validates the receipt schema and clean Git checkout revisions, records `provenance.trust_boundary = "isolated_attestation"`, and signs the receipt. Both `custos accept` and `custos explain` emit a `trust_chain` summary (`plan_sha`, `head_sha`, `receipt_producers`, `trust_boundaries`, `reviewer_id`).
 
 For `R4` changes, `custos dual-run` runs a trusted reference CLI and a candidate CLI against the same clean revision and control scenarios (optionally validating independent expectations via `--scenarios-file PATH` and justifying expected bug-fix differences via `--allow-diff "<error_code_or_scenario>:<reason>"`) and writes a `dual_run` receipt:
 
@@ -107,12 +140,13 @@ For `R4` changes, `custos dual-run` runs a trusted reference CLI and a candidate
   "head_sha": "<HEAD commit SHA>",
   "status": "pass",
   "exit_code": 0,
-  "trusted_version": "0.3.2",
-  "candidate_version": "0.4.0",
+  "trusted_version": "0.4.1",
+  "candidate_version": "0.5.0",
   "scenarios": [],
   "provenance": {
-    "custos_version": "0.4.0",
-    "producer": "ci"
+    "custos_version": "0.5.0",
+    "producer": "ci",
+    "trust_boundary": "isolated_attestation"
   }
 }
 ```
@@ -121,14 +155,12 @@ In addition to receipt verification, `custos accept` always re-verifies Git ance
 
 ## Status
 
-Release `v0.4.1` (`custos-legis`). Building on `v0.3` (modular internals, `acceptance.yaml` `schema_version: 2`, parameterized `frozen_instances`, 7-state applicability matrices, monotonic consumer profiles, and pluggable Markdown example handlers), `v0.4.x` adds:
+Release `v0.5.0` (`custos-legis`). Building on `v0.3` (modular internals, `schema_version: 2`, parameterized `frozen_instances`, 7-state applicability matrices, monotonic consumer profiles, pluggable Markdown example handlers) and `v0.4` (frozen helper/fixture dependencies with nested `conftest.py` rebinding detection, non-destructive RED-phase verification, HMAC-SHA256 receipt attestation, reviewer independence, executable profile obligations, independent `dual-run` oracles), `v0.5.0` adds:
 
-- **Frozen test helper & fixture dependencies** (`custos plan --freeze-dependencies`) with non-importing AST hashing and nested `conftest.py` rebinding detection (`plan.frozen_dependency_rebound`) enforced in `verify` and `accept`.
-- **Non-destructive red-phase verification** (`custos plan --verify-red --change-type bugfix|feature|refactor`) via `git archive` export of `BASE` overlaid with `PLAN` tests, classifying pytest setup/fixture `<error>` outcomes as `INVALID`.
-- **HMAC-SHA256 receipt attestation & provenance** across `verify`, `mutate`, `dual-run`, and `hygiene` receipts with subprocess key stripping, enforced via `custos accept --require-attestation`.
-- **Reviewer independence** (`enforce_reviewer_independence` / `--enforce-independent-review`) preventing self-approval against `BASE..HEAD` commit authors and committers.
-- **Executable profile obligations** with strict `evidence` validation (`profile.invalid_evidence`) at `plan`, `verify`, and `accept`, enforced from Git-trusted `PLAN` `acceptance.yaml`.
-- **Independent dual-run expectations** (`custos dual-run --scenarios-file PATH`) catching shared bugs where trusted and candidate CLIs fail identically.
+- **Explainable acceptance diagnostics** (`custos explain [--format json|text]`) categorizing risk, frozen plan integrity, obligations, review, attestation, `trust_chain`, and ordered `next_actions`.
+- **Idempotent onboarding** (`custos init [--profile ...] [--openspec] [--sync-skills] [--force]`) scaffolding `[tool.custos]` in `pyproject.toml` without overwriting existing settings.
+- **Strict zero-dependency contract validation** (`custos validate <path> [--kind auto|acceptance|profile|review|receipt|scenarios]`) rejecting unknown keys, missing fields, and invalid types (`schema.*`) across all five public YAML/JSON formats.
+- **Two-phase isolated CI attestation** (`custos attest <receipt>`) with `provenance.trust_boundary` (`"inline"` vs `"isolated_attestation"`), `trust_chain` summaries in `accept` / `explain`, and complete subprocess key stripping across every non-Git subprocess call.
 
 All capabilities are specified under `openspec/specs/`.
 
