@@ -46,6 +46,12 @@ def _load_scenarios_file(
     if not isinstance(raw, dict) or not isinstance(raw.get("scenarios"), list):
         return [], f"Scenarios file {path} must contain a top-level 'scenarios' list."
 
+    from custos._contracts.schemas import validate_scenarios_doc  # noqa: PLC0415
+
+    schema_errors = validate_scenarios_doc(raw)
+    if schema_errors:
+        return [], str(schema_errors[0]["message"])
+
     loaded: list[_DualRunScenario] = []
     for idx, entry in enumerate(raw["scenarios"]):
         if not isinstance(entry, dict):
