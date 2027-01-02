@@ -22,6 +22,7 @@ from custos._contracts.applicability import (
     expand_applicability_matrix,
 )
 from custos._contracts.obligations import ObligationState
+from custos._contracts.profiles import validate_profile_obligations
 from custos._contracts.traceability import validate_traceability
 from custos._git import (
     GitError,
@@ -39,7 +40,11 @@ from custos._verification.planning import (
     resolve_trusted_frozen_instances,
     resolve_trusted_frozen_inventory,
 )
-from custos._verification.receipts import verify_review_verdict, write_receipt_file
+from custos._verification.receipts import (
+    sanitized_subprocess_env,
+    verify_review_verdict,
+    write_receipt_file,
+)
 from custos.config import (
     CustosConfig,
     RiskDowngradeError,
@@ -100,6 +105,8 @@ def run_test_runner(
     repo_root: Path,
     runner: str,
     python_exe: Path,
+    *,
+    attestation_key_env: str | None = None,
 ) -> tuple[bool, str, list[tuple[str, str, str]] | None]:
     """Execute the configured test runner subprocess (``pytest`` or ``unittest``).
 
@@ -111,6 +118,8 @@ def run_test_runner(
         Configured runner name (``"pytest"`` or ``"unittest"``).
     python_exe : Path
         Resolved Python interpreter path.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from the child process.
 
     Returns
     -------
@@ -118,9 +127,11 @@ def run_test_runner(
         ``(passed, output, junit_outcomes)``.
     """
     if runner == "pytest":
-        passed, output, outcomes = run_pytest(repo_root, python_exe)
+        passed, output, outcomes = run_pytest(
+            repo_root, python_exe, attestation_key_env=attestation_key_env
+        )
         return passed, output, outcomes
-    passed, output = run_unittest(repo_root, python_exe)
+    passed, output = run_unittest(repo_root, python_exe, attestation_key_env=attestation_key_env)
     return passed, output, None
 
 
@@ -128,6 +139,8 @@ def run_stand_commands(
     repo_root: Path,
     commands: tuple[tuple[str, ...], ...],
     python_exe: Path,
+    *,
+    attestation_key_env: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Execute configured ``--stage stand`` commands with ``{python}`` substitution.
 
@@ -139,13 +152,18 @@ def run_stand_commands(
         Ordered argv commands configured under ``[tool.custos].stand_commands``.
     python_exe : Path
         Resolved Python interpreter path.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from child processes.
 
     Returns
     -------
     tuple[list[dict[str, Any]], list[dict[str, Any]]]
         ``(command_results, errors)``.
     """
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = sanitized_subprocess_env(
+        extra={"PYTHONDONTWRITEBYTECODE": "1"},
+        key_env=attestation_key_env,
+    )
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     py_str = str(python_exe)
@@ -331,6 +349,7 @@ def run_verify(
     junit_outcomes: list[tuple[str, str, str]] | None = None
     detailed_outcomes: list[tuple[str, str, str, str]] | None = None
 
+    effective_key_env = attestation_key_env or config.attestation_key_env
     if rank >= 1:
         ev_res = run_evidence(repo_root, config, base=base_sha, head=head_sha)
         checks["evidence"] = ev_res.status
@@ -354,7 +373,7 @@ def run_verify(
 
             if config.runner == "pytest":
                 tests_ok, test_output, detailed_outcomes = run_pytest_detailed(
-                    repo_root, python_exe
+                    repo_root, python_exe, attestation_key_env=effective_key_env
                 )
                 junit_outcomes = (
                     [(cls, base_n, outcome) for cls, base_n, _raw_n, outcome in detailed_outcomes]
@@ -363,7 +382,10 @@ def run_verify(
                 )
             else:
                 tests_ok, test_output, junit_outcomes = run_test_runner(
-                    repo_root, config.runner, python_exe
+                    repo_root,
+                    config.runner,
+                    python_exe,
+                    attestation_key_env=effective_key_env,
                 )
             local_report = {
                 "runner": config.runner,
@@ -477,10 +499,26 @@ def run_verify(
             )
             if isinstance(raw_frozen_deps, dict) and raw_frozen_deps:
                 dep_violations = check_frozen_dependencies_at_rev(
-                    repo_root, head_sha, raw_frozen_deps
+                    repo_root,
+                    head_sha,
+                    raw_frozen_deps,
+                    plan_sha=plan_sha,
+                    frozen_inventory=frozen_inventory,
                 )
                 checks["frozen_dependencies"] = "fail" if dep_violations else "pass"
                 errors.extend(dep_violations)
+
+    if (
+        isinstance(trusted_acceptance_doc, dict)
+        and trusted_acceptance_doc.get("obligations") is not None
+    ):
+        prof_obs_errors = validate_profile_obligations(
+            trusted_acceptance_doc.get("obligations"),
+            profile_name=str(trusted_acceptance_doc.get("profile", "<plan>")),
+        )
+        if prof_obs_errors:
+            checks["profile_obligations"] = "fail"
+            errors.extend(prof_obs_errors)
 
     matrix_summary: dict[str, Any] | None = None
     if trusted_acceptance_doc is not None and isinstance(
@@ -571,7 +609,10 @@ def run_verify(
                 errors=({"code": "tests.runner_python_missing", "message": py_err or ""},),
             )
         stand_results, stand_errors = run_stand_commands(
-            repo_root, config.stand_commands, python_exe
+            repo_root,
+            config.stand_commands,
+            python_exe,
+            attestation_key_env=effective_key_env,
         )
         checks["stand"] = stand_results
         errors.extend(stand_errors)

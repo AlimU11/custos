@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from custos._git import GitError, list_tracked_files, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos._verification.receipts import write_receipt_file
+from custos._verification.receipts import sanitized_subprocess_env, write_receipt_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -513,6 +513,7 @@ def check_wheel_import(
             imp = subprocess.run(
                 [str(vpy), "-I", "-c", f"import {pkg_name}"],
                 cwd=tmp_path,
+                env=sanitized_subprocess_env(),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -563,6 +564,7 @@ def check_docs_examples(
     *,
     example_handlers: Sequence[ExampleHandlerConfig] = (),
     python_exe: str | None = None,
+    attestation_key_env: str | None = None,
 ) -> list[dict[str, Any]]:
     """Verify fenced code blocks from configured Markdown documents.
 
@@ -581,6 +583,8 @@ def check_docs_examples(
         ``[[tool.custos.hygiene.example_handlers]]``.
     python_exe : str or None, default=None
         Optional Python executable substituted for ``{python}`` in handler commands.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from example subprocesses.
 
     Returns
     -------
@@ -588,7 +592,10 @@ def check_docs_examples(
         List of execution failure dictionaries; empty when all examples pass.
     """
     violations: list[dict[str, Any]] = []
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = sanitized_subprocess_env(
+        extra={"PYTHONDONTWRITEBYTECODE": "1"},
+        key_env=attestation_key_env,
+    )
     handlers_by_lang = {h.language.lower(): h for h in example_handlers}
     py_bin = python_exe or sys.executable
 
@@ -858,6 +865,7 @@ def run_hygiene(
             config.hygiene.docs_examples,
             example_handlers=config.hygiene.example_handlers,
             python_exe=_resolve_example_python(repo_root, config),
+            attestation_key_env=attestation_key_env or config.attestation_key_env,
         )
         checks["examples"] = "pass" if not ex_errors else "fail"
         errors.extend(ex_errors)
