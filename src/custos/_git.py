@@ -277,3 +277,24 @@ def list_tracked_files(repo_root: Path) -> list[str]:
     """
     out = run_git(repo_root, "ls-files")
     return sorted(line.strip().replace("\\", "/") for line in out.splitlines() if line.strip())
+
+
+def list_commit_identities(repo_root: Path, base: str, head: str = "HEAD") -> set[str]:
+    """Return lowercased author and committer names/emails across ``base..head``.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    base : str
+        Base commit revision.
+    head : str, default="HEAD"
+        Target commit revision.
+
+    Returns
+    -------
+    set[str]
+        Set of lowercased author/committer names and email addresses in ``base..head``.
+    """
+    out = run_git(repo_root, "log", "--format=%ae%n%an%n%ce%n%cn", f"{base}..{head}")
+    return {line.strip().lower() for line in out.splitlines() if line.strip()}

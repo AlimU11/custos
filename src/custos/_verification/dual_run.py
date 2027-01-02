@@ -131,6 +131,7 @@ def run_dual_run(
     scenarios: Sequence[str] = (),
     allow_diffs: Sequence[str] = (),
     write_receipt: str | None = None,
+    attestation_key_env: str | None = None,
 ) -> CommandResult:
     """Compare trusted vs candidate ``custos`` CLI outcomes and optionally write an R4 receipt.
 
@@ -154,6 +155,8 @@ def run_dual_run(
         Explicit ``"<error_code_or_scenario>:<reason>"`` justifications for expected divergences.
     write_receipt : str or None, default=None
         Optional file path where a SHA-bound ``kind: "dual_run"`` receipt will be written.
+    attestation_key_env : str or None, default=None
+        Optional environment variable name holding the HMAC-SHA256 signing key.
 
     Returns
     -------
@@ -161,7 +164,7 @@ def run_dual_run(
         Structured comparison report with exit code ``0`` (all matched or justified),
         ``1`` (unexpected divergence), or ``2`` (dirty checkout or invalid input/command).
     """
-    _ = config
+    key_env = attestation_key_env or config.attestation_key_env
     try:
         require_clean_checkout(repo_root)
         base_sha = resolve_rev(repo_root, base)
@@ -329,5 +332,6 @@ def run_dual_run(
                 "candidate_version": candidate_version,
                 "scenarios": scenario_reports,
             },
+            key_env=key_env,
         )
     return result

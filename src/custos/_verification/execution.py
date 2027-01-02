@@ -26,6 +26,7 @@ from custos._contracts.traceability import validate_traceability
 from custos._git import (
     GitError,
     list_changed_files,
+    list_commit_identities,
     require_clean_checkout,
     resolve_rev,
 )
@@ -202,6 +203,8 @@ def run_verify(
     declared_tier: str | None = None,
     runner_python: str | None = None,
     write_receipt: str | None = None,
+    attestation_key_env: str | None = None,
+    enforce_independent_review: bool = False,
 ) -> CommandResult:
     """Execute risk-tiered verification gates (``R0``-``R4``) across ``base..head``.
 
@@ -229,6 +232,11 @@ def run_verify(
         Optional Python interpreter path overriding ``[tool.custos].runner_python``.
     write_receipt : str or None, default=None
         Optional file path where a SHA-bound JSON receipt will be written.
+    attestation_key_env : str or None, default=None
+        Optional environment variable name holding the HMAC-SHA256 signing key.
+    enforce_independent_review : bool, default=False
+        When ``True``, enforce that ``review.json`` ``reviewer_id`` differs from
+        all commit authors and committers in ``base..head``.
 
     Returns
     -------
@@ -498,8 +506,16 @@ def run_verify(
             }
 
     if rank >= _TIER_R3_RANK:
+        enforce_indep = enforce_independent_review or config.enforce_reviewer_independence
+        commit_ids = (
+            list_commit_identities(repo_root, base_sha, head_sha) if enforce_indep else None
+        )
         review_doc, review_errors, is_tool_error = verify_review_verdict(
-            review_path, base_sha=base_sha, head_sha=head_sha
+            review_path,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            enforce_independence=enforce_indep,
+            commit_identities=commit_ids,
         )
         checks["review"] = "pass" if not review_errors else "fail"
         if is_tool_error:
@@ -596,6 +612,12 @@ def run_verify(
         result = CommandResult(command="verify", status="pass", exit_code=EXIT_OK, data=data)
 
     if write_receipt is not None:
+        raw_profile = (
+            trusted_acceptance_doc.get("profile")
+            if isinstance(trusted_acceptance_doc, dict)
+            else None
+        )
+        profile_name = raw_profile if isinstance(raw_profile, str) and raw_profile else None
         write_receipt_file(
             write_receipt,
             {
@@ -609,5 +631,7 @@ def run_verify(
                 "exit_code": result.exit_code,
                 "checks": checks,
             },
+            key_env=attestation_key_env or config.attestation_key_env,
+            profile=profile_name,
         )
     return result

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -10,6 +11,7 @@ import yaml
 from custos._git import (
     GitError,
     list_changed_files,
+    list_commit_identities,
     require_clean_checkout,
     resolve_rev,
 )
@@ -21,7 +23,11 @@ from custos._verification.planning import (
     resolve_trusted_acceptance_doc,
     resolve_trusted_frozen_inventory,
 )
-from custos._verification.receipts import collect_receipt_files, verify_review_verdict
+from custos._verification.receipts import (
+    collect_receipt_files,
+    verify_receipt_attestation,
+    verify_review_verdict,
+)
 from custos.config import (
     CustosConfig,
     RiskDowngradeError,
@@ -38,6 +44,16 @@ _TIER_R2_RANK = 2
 _TIER_R3_RANK = 3
 _TIER_R4_RANK = 4
 
+_PROFILE_EVIDENCE_MAP: dict[str, str] = {
+    "test": "stage:local",
+    "stand": "stage:stand",
+    "mutate": "mutate",
+    "matrix": "matrix",
+    "examples": "examples",
+    "review": "review",
+    "dual_run": "dual_run",
+}
+
 
 def run_accept(
     repo_root: Path,
@@ -51,6 +67,9 @@ def run_accept(
     declared_tier: str | None = None,
     receipt_paths: Sequence[str] = (),
     receipt_dir: str | None = None,
+    require_attestation: bool = False,
+    attestation_key_env: str | None = None,
+    enforce_independent_review: bool = False,
 ) -> CommandResult:
     """Verify all SHA-bound obligations for a change across ``base..head`` and emit final verdict.
 
@@ -76,6 +95,13 @@ def run_accept(
         Explicit paths to SHA-bound JSON stage receipts.
     receipt_dir : str or None, default=None
         Optional directory containing ``*.json`` stage receipts.
+    require_attestation : bool, default=False
+        When ``True``, require valid HMAC-SHA256 attestation on every stage receipt.
+    attestation_key_env : str or None, default=None
+        Optional environment variable name holding the HMAC-SHA256 verification key.
+    enforce_independent_review : bool, default=False
+        When ``True``, enforce that ``review.json`` ``reviewer_id`` differs from
+        all commit authors and committers in ``base..head``.
 
     Returns
     -------
@@ -83,6 +109,10 @@ def run_accept(
         Structured acceptance verdict with ``accepted: true|false`` and exit
         code ``0``, ``1``, or ``2``.
     """
+    enforce_att = require_attestation or config.require_attestation
+    key_env = attestation_key_env or config.attestation_key_env
+    enforce_indep = enforce_independent_review or config.enforce_reviewer_independence
+
     try:
         require_clean_checkout(repo_root)
         base_sha = resolve_rev(repo_root, base)
@@ -95,6 +125,23 @@ def run_accept(
             exit_code=EXIT_ERROR,
             data={},
             errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    if enforce_att and not os.environ.get(key_env):
+        return CommandResult(
+            command="accept",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={"base_sha": base_sha, "head_sha": head_sha, "accepted": False},
+            errors=(
+                {
+                    "code": "accept.attestation_key_missing",
+                    "key_env": key_env,
+                    "message": (
+                        f"Receipt attestation requires environment variable '{key_env}' to be set."
+                    ),
+                },
+            ),
         )
 
     acceptance_doc: dict[str, Any] | None = None
@@ -168,6 +215,7 @@ def run_accept(
     rank = tier_rank(effective_tier)
     errors: list[dict[str, Any]] = []
     checks: dict[str, Any] = {}
+    trusted_acc: dict[str, Any] | None = acceptance_doc
 
     if rank >= _TIER_R2_RANK:
         frozen_inventory, plan_sha, plan_errors, is_plan_tool_error = (
@@ -229,9 +277,35 @@ def run_accept(
                 checks["frozen_dependencies"] = "fail" if dep_violations else "pass"
                 errors.extend(dep_violations)
 
-    if rank >= _TIER_R3_RANK:
+    profile_obligations: list[tuple[str, str]] = []
+    raw_profile_obs = trusted_acc.get("obligations") if isinstance(trusted_acc, dict) else None
+    if isinstance(raw_profile_obs, list):
+        for entry in raw_profile_obs:
+            if not isinstance(entry, dict):
+                continue
+            oid = entry.get("id")
+            ev_kind = entry.get("evidence")
+            if (
+                isinstance(oid, str)
+                and oid.strip()
+                and isinstance(ev_kind, str)
+                and ev_kind in _PROFILE_EVIDENCE_MAP
+            ):
+                profile_obligations.append((oid.strip(), ev_kind))
+
+    profile_requires_review = any(ev == "review" for _oid, ev in profile_obligations)
+    satisfied: set[str] = set()
+
+    if rank >= _TIER_R3_RANK or (profile_requires_review and review_path is not None):
+        commit_ids = (
+            list_commit_identities(repo_root, base_sha, head_sha) if enforce_indep else None
+        )
         review_doc, review_errors, is_tool_error = verify_review_verdict(
-            review_path, base_sha=base_sha, head_sha=head_sha
+            review_path,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            enforce_independence=enforce_indep,
+            commit_identities=commit_ids,
         )
         checks["review"] = "pass" if not review_errors else "fail"
         if is_tool_error:
@@ -250,8 +324,9 @@ def run_accept(
         errors.extend(review_errors)
         if review_doc is not None:
             checks["review_verdict"] = review_doc.get("verdict")
+        if not review_errors:
+            satisfied.add("review")
 
-    satisfied: set[str] = set()
     for rpath in collect_receipt_files(receipt_paths, receipt_dir):
         if not rpath.is_file():
             return CommandResult(
@@ -284,6 +359,22 @@ def run_accept(
                 }
             )
             continue
+
+        if enforce_att:
+            att_errors, att_tool_err = verify_receipt_attestation(
+                doc, receipt_path=str(rpath), key_env=key_env
+            )
+            if att_tool_err:
+                return CommandResult(
+                    command="accept",
+                    status="error",
+                    exit_code=EXIT_ERROR,
+                    data={"receipt": str(rpath), "accepted": False},
+                    errors=tuple(att_errors),
+                )
+            if att_errors:
+                errors.extend(att_errors)
+                continue
 
         kind = doc.get("kind")
         rcpt_head = doc.get("head_sha")
@@ -340,10 +431,18 @@ def run_accept(
             elif rcpt_stage == "all":
                 satisfied.add("stage:local")
                 satisfied.add("stage:stand")
+            rcpt_checks = doc.get("checks")
+            if isinstance(rcpt_checks, dict) and rcpt_checks.get("matrix") == "pass":
+                satisfied.add("matrix")
         elif kind == "mutate":
             satisfied.add("mutate")
         elif kind == "dual_run":
             satisfied.add("dual_run")
+        elif kind == "hygiene":
+            satisfied.add("hygiene")
+            rcpt_checks = doc.get("checks")
+            if isinstance(rcpt_checks, dict) and rcpt_checks.get("examples") == "pass":
+                satisfied.add("examples")
 
     required_obligations: list[str] = []
     if rank >= 1:
@@ -352,6 +451,11 @@ def run_accept(
         required_obligations.extend(["stage:stand", "mutate"])
     if rank >= _TIER_R4_RANK:
         required_obligations.append("dual_run")
+    for oid, ev_kind in profile_obligations:
+        ob_label = f"profile:{oid} ({ev_kind})"
+        required_obligations.append(ob_label)
+        if _PROFILE_EVIDENCE_MAP[ev_kind] in satisfied:
+            satisfied.add(ob_label)
 
     missing_obligations = [ob for ob in required_obligations if ob not in satisfied]
     errors.extend(

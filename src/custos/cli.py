@@ -205,6 +205,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Write a compact SHA-bound JSON verification receipt to PATH.",
     )
+    p_verify.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 receipt signing key.",
+    )
+    p_verify.add_argument(
+        "--enforce-independent-review",
+        action="store_true",
+        help="Require review.json reviewer_id to differ from commit authors in BASE..HEAD.",
+    )
 
     p_accept = subparsers.add_parser(
         "accept",
@@ -240,6 +250,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--receipt-dir",
         default=None,
         help="Optional directory containing SHA-bound *.json stage receipts.",
+    )
+    p_accept.add_argument(
+        "--require-attestation",
+        action="store_true",
+        help="Require valid HMAC-SHA256 attestation on every stage receipt.",
+    )
+    p_accept.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 verification key.",
+    )
+    p_accept.add_argument(
+        "--enforce-independent-review",
+        action="store_true",
+        help="Require review.json reviewer_id to differ from commit authors in BASE..HEAD.",
     )
 
     p_archive = subparsers.add_parser("archive-check", help="Verify an archived OpenSpec change.")
@@ -285,6 +310,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Write a compact SHA-bound JSON dual_run receipt to PATH.",
     )
+    p_dual.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 receipt signing key.",
+    )
 
     p_evidence = subparsers.add_parser("evidence", help="Run non-importing AST evidence review.")
     _add_common_flags(p_evidence)
@@ -315,6 +345,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_hygiene.add_argument(
         "--imports", action="store_true", help="Run optional tach boundary check."
     )
+    p_hygiene.add_argument(
+        "--base", default=None, help="Optional base Git revision recorded in hygiene receipt."
+    )
+    p_hygiene.add_argument(
+        "--write-receipt",
+        default=None,
+        help="Write a compact SHA-bound JSON hygiene receipt to PATH.",
+    )
+    p_hygiene.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 receipt signing key.",
+    )
 
     p_mutate = subparsers.add_parser("mutate", help="Run 4-state semantic mutation oracle.")
     _add_common_flags(p_mutate)
@@ -327,6 +370,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--write-receipt",
         default=None,
         help="Write a compact SHA-bound JSON mutation receipt to PATH.",
+    )
+    p_mutate.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 receipt signing key.",
     )
 
     p_skills = subparsers.add_parser("skills", help="Manage bundled role skill pack.")
@@ -384,6 +432,8 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             declared_tier=args.tier,
             runner_python=args.runner_python,
             write_receipt=args.write_receipt,
+            attestation_key_env=args.attestation_key_env,
+            enforce_independent_review=args.enforce_independent_review,
         )
     if cmd == "accept":
         return run_accept(
@@ -397,6 +447,9 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             declared_tier=args.tier,
             receipt_paths=args.receipts,
             receipt_dir=args.receipt_dir,
+            require_attestation=args.require_attestation,
+            attestation_key_env=args.attestation_key_env,
+            enforce_independent_review=args.enforce_independent_review,
         )
     if cmd == "archive-check":
         return run_archive_check(
@@ -418,6 +471,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             scenarios=args.scenarios,
             allow_diffs=args.allow_diffs,
             write_receipt=args.write_receipt,
+            attestation_key_env=args.attestation_key_env,
         )
     if cmd == "evidence":
         return run_evidence(
@@ -437,6 +491,9 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             wheel=args.wheel,
             examples=args.examples,
             imports=args.imports,
+            base=args.base,
+            write_receipt=args.write_receipt,
+            attestation_key_env=args.attestation_key_env,
         )
     if cmd == "mutate":
         return run_mutate(
@@ -446,6 +503,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             config_path=args.mutate_config,
             base=args.base,
             write_receipt=args.write_receipt,
+            attestation_key_env=args.attestation_key_env,
         )
     if cmd == "skills":
         target = args.target or config.skills_target
