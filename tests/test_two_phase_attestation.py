@@ -7,12 +7,14 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-
-import pytest
+from typing import TYPE_CHECKING
 
 from custos.cli import main as cli_main
 from custos.config import load_config
 from custos.gate import run_accept, run_dual_run, run_explain, run_plan, run_verify
+
+if TYPE_CHECKING:
+    import pytest
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -46,13 +48,20 @@ def _init_repo(tmp_path: Path, *, key_env: str | None = None) -> tuple[Path, str
         "openspec = true\n"
         f"{extra_key}\n"
         "[tool.custos.risk_floor]\n"
+        '"README.md" = "R1"\n'
         '"src/**" = "R2"\n',
         encoding="utf-8",
     )
     (repo / "src").mkdir()
-    (repo / "src" / "calc.py").write_text("def double(x: int) -> int:\n    return x\n", encoding="utf-8")
+    (repo / "src" / "calc.py").write_text(
+        "def double(x: int) -> int:\n    return x\n",
+        encoding="utf-8",
+    )
     (repo / "tests").mkdir()
-    (repo / "tests" / "test_base.py").write_text("def test_base() -> None:\n    assert True\n", encoding="utf-8")
+    (repo / "tests" / "test_base.py").write_text(
+        "def test_base() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
     return repo, _git(repo, "rev-parse", "HEAD")
@@ -69,7 +78,7 @@ def test_attest_signs_unsigned_receipt_and_passes_accept(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Unsigned verify receipt signed via ``custos attest`` passes ``accept --require-attestation``."""
+    """Unsigned receipt signed via ``custos attest`` passes ``accept --require-attestation``."""
     repo, base_sha = _init_repo(tmp_path)
     _prepare_change(repo, "demo")
     (repo / "tests" / "test_calc.py").write_text(

@@ -16,6 +16,7 @@ from custos.gate import (
     format_explain_text,
     run_accept,
     run_archive_check,
+    run_attest,
     run_doctor,
     run_dual_run,
     run_explain,
@@ -349,6 +350,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="Contract document kind (default: auto).",
     )
 
+    p_attest = subparsers.add_parser(
+        "attest",
+        help="Validate and HMAC-SHA256 sign an unsigned receipt in an isolated trust boundary.",
+    )
+    _add_common_flags(p_attest)
+    p_attest.add_argument("receipt", help="Path to an existing stage receipt JSON file.")
+    p_attest.add_argument(
+        "--output",
+        default=None,
+        help="Optional output path for the signed receipt (default: overwrite input).",
+    )
+    p_attest.add_argument(
+        "--base",
+        default=None,
+        help="Optional base Git revision verified against receipt.base_sha.",
+    )
+    p_attest.add_argument(
+        "--head",
+        default="HEAD",
+        help="Target Git revision verified against receipt.head_sha (default: HEAD).",
+    )
+    p_attest.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 signing key.",
+    )
+
     p_archive = subparsers.add_parser("archive-check", help="Verify an archived OpenSpec change.")
     _add_common_flags(p_archive)
     p_archive.add_argument("archived", help="Archived change directory name or path.")
@@ -564,6 +592,16 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
         )
     if cmd == "validate":
         return run_validate(args.path, kind=args.kind)
+    if cmd == "attest":
+        return run_attest(
+            repo_root,
+            config,
+            receipt_path=args.receipt,
+            output_path=args.output,
+            base=args.base,
+            head=args.head,
+            attestation_key_env=args.attestation_key_env,
+        )
     if cmd == "archive-check":
         return run_archive_check(
             repo_root,

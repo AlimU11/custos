@@ -10,9 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from custos import __version__
+from custos._git import GitError, require_clean_checkout, resolve_rev
+from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from custos.config import CustosConfig
 
 DEFAULT_ATTESTATION_KEY_ENV = "CUSTOS_ATTESTATION_KEY"
 
@@ -51,19 +55,26 @@ def _canonical_json_bytes(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def build_receipt_provenance(*, profile: str | None = None) -> dict[str, Any]:
+def build_receipt_provenance(
+    *,
+    profile: str | None = None,
+    trust_boundary: str | None = None,
+) -> dict[str, Any]:
     """Build lightweight execution provenance metadata for a stage receipt.
 
     Parameters
     ----------
     profile : str or None, default=None
         Optional acceptance profile name associated with the receipt.
+    trust_boundary : str or None, default=None
+        Optional attestation boundary marker (e.g. ``"inline"`` or
+        ``"isolated_attestation"``).
 
     Returns
     -------
     dict[str, Any]
         Provenance dictionary containing ``custos_version``, ``producer``,
-        and optional ``ci_run_id`` / ``profile``.
+        and optional ``ci_run_id``, ``profile``, ``trust_boundary``, and ``actor``.
     """
     is_ci = (
         os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
@@ -76,8 +87,13 @@ def build_receipt_provenance(*, profile: str | None = None) -> dict[str, Any]:
     ci_run_id = os.environ.get("GITHUB_RUN_ID")
     if ci_run_id:
         provenance["ci_run_id"] = ci_run_id
+    actor = os.environ.get("GITHUB_ACTOR")
+    if actor:
+        provenance["actor"] = actor
     if profile:
         provenance["profile"] = profile
+    if trust_boundary:
+        provenance["trust_boundary"] = trust_boundary
     return provenance
 
 
@@ -234,8 +250,16 @@ def write_receipt_file(
         Written receipt path.
     """
     enriched = dict(payload)
+    has_secret = bool(os.environ.get(key_env))
     if "provenance" not in enriched:
-        enriched["provenance"] = build_receipt_provenance(profile=profile)
+        enriched["provenance"] = build_receipt_provenance(
+            profile=profile,
+            trust_boundary="inline" if has_secret else None,
+        )
+    elif has_secret and isinstance(enriched["provenance"], dict):
+        prov_copy = dict(enriched["provenance"])
+        prov_copy.setdefault("trust_boundary", "inline")
+        enriched["provenance"] = prov_copy
     signed = sign_receipt_payload(enriched, key_env=key_env)
     receipt_path = Path(path_str)
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -244,6 +268,176 @@ def write_receipt_file(
         encoding="utf-8",
     )
     return receipt_path
+
+
+def run_attest(
+    repo_root: Path,
+    config: CustosConfig,
+    *,
+    receipt_path: str,
+    output_path: str | None = None,
+    base: str | None = None,
+    head: str = "HEAD",
+    attestation_key_env: str | None = None,
+) -> CommandResult:
+    """Validate and HMAC-SHA256 sign an unsigned receipt in an isolated trust boundary.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory (must be clean).
+    config : CustosConfig
+        Loaded ``custos`` configuration.
+    receipt_path : str
+        Path to an existing stage receipt JSON file.
+    output_path : str or None, default=None
+        Optional destination path for the signed receipt; overwrites ``receipt_path``
+        when omitted.
+    base : str or None, default=None
+        Optional base Git revision verified against ``receipt.base_sha``.
+    head : str, default="HEAD"
+        Target Git revision verified against ``receipt.head_sha``.
+    attestation_key_env : str or None, default=None
+        Optional environment variable name holding the HMAC-SHA256 signing key.
+
+    Returns
+    -------
+    CommandResult
+        Structured attestation result with exit code ``0`` (signed), ``1``
+        (schema or SHA mismatch), or ``2`` (dirty checkout, unreadable receipt,
+        or missing signing key).
+    """
+    from custos._contracts.schemas import validate_receipt_doc  # noqa: PLC0415
+
+    key_env = attestation_key_env or config.attestation_key_env
+    try:
+        require_clean_checkout(repo_root)
+        head_sha = resolve_rev(repo_root, head)
+        base_sha = resolve_rev(repo_root, base) if base is not None else None
+    except GitError as exc:
+        return CommandResult(
+            command="attest",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={"receipt": receipt_path},
+            errors=({"code": exc.code, "message": str(exc)},),
+        )
+
+    src = Path(receipt_path)
+    if not src.is_file():
+        return CommandResult(
+            command="attest",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={"receipt": str(src)},
+            errors=(
+                {"code": "attest.receipt_missing", "message": f"Receipt file not found: {src}"},
+            ),
+        )
+    try:
+        doc = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return CommandResult(
+            command="attest",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={"receipt": str(src)},
+            errors=({"code": "attest.receipt_invalid", "message": str(exc)},),
+        )
+
+    if not os.environ.get(key_env):
+        return CommandResult(
+            command="attest",
+            status="error",
+            exit_code=EXIT_ERROR,
+            data={"receipt": str(src), "key_env": key_env},
+            errors=(
+                {
+                    "code": "attest.key_missing",
+                    "key_env": key_env,
+                    "message": (
+                        f"Receipt attestation requires environment variable '{key_env}' to be set."
+                    ),
+                },
+            ),
+        )
+
+    schema_errors = validate_receipt_doc(doc)
+    if schema_errors:
+        return CommandResult(
+            command="attest",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={"receipt": str(src)},
+            errors=tuple(schema_errors),
+        )
+
+    kind = doc.get("kind")
+    rcpt_head = doc.get("head_sha")
+    rcpt_base = doc.get("base_sha")
+    base_mismatch = False
+    if base_sha is not None:
+        requires_base = kind in ("verify", "dual_run")
+        base_mismatch = (rcpt_base != base_sha) if requires_base else (
+            rcpt_base is not None and rcpt_base != base_sha
+        )
+    if rcpt_head != head_sha or base_mismatch:
+        return CommandResult(
+            command="attest",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "receipt": str(src),
+                "head_sha": head_sha,
+                "base_sha": base_sha,
+                "receipt_head_sha": rcpt_head,
+                "receipt_base_sha": rcpt_base,
+            },
+            errors=(
+                {
+                    "code": "attest.sha_mismatch",
+                    "receipt": str(src),
+                    "message": (
+                        f"Receipt {src} SHAs (base={rcpt_base}, head={rcpt_head}) do not match "
+                        f"clean checkout (base={base_sha}, head={head_sha})."
+                    ),
+                },
+            ),
+        )
+
+    updated = {k: v for k, v in doc.items() if k != "attestation"}
+    existing_prov = updated.get("provenance")
+    prov = (
+        dict(existing_prov)
+        if isinstance(existing_prov, dict)
+        else build_receipt_provenance()
+    )
+    prov["trust_boundary"] = "isolated_attestation"
+    actor = os.environ.get("GITHUB_ACTOR")
+    if actor:
+        prov["actor"] = actor
+    updated["provenance"] = prov
+
+    signed = sign_receipt_payload(updated, key_env=key_env)
+    dest = Path(output_path) if output_path is not None else src
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        json.dumps(signed, sort_keys=True, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )
+    return CommandResult(
+        command="attest",
+        status="pass",
+        exit_code=EXIT_OK,
+        data={
+            "receipt": str(dest),
+            "kind": kind,
+            "base_sha": rcpt_base,
+            "head_sha": head_sha,
+            "key_env": key_env,
+            "trust_boundary": "isolated_attestation",
+        },
+    )
 
 
 def collect_receipt_files(

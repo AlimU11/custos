@@ -14,7 +14,7 @@ import yaml
 
 from custos._git import GitError, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos._verification.receipts import write_receipt_file
+from custos._verification.receipts import sanitized_subprocess_env, write_receipt_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -147,9 +147,17 @@ def _split_command(cmd_str: str) -> list[str]:
     return parts
 
 
-def _probe_version(base_cmd: list[str], repo_root: Path) -> str | None:
+def _probe_version(
+    base_cmd: list[str],
+    repo_root: Path,
+    *,
+    attestation_key_env: str | None = None,
+) -> str | None:
     """Best-effort probe of a CLI binary's ``--version`` output."""
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = sanitized_subprocess_env(
+        extra={"PYTHONDONTWRITEBYTECODE": "1"},
+        key_env=attestation_key_env,
+    )
     try:
         proc = subprocess.run(
             [*base_cmd, "--version"],
@@ -178,9 +186,14 @@ def _run_cli_scenario(
     base_cmd: list[str],
     scenario_args: list[str],
     repo_root: Path,
+    *,
+    attestation_key_env: str | None = None,
 ) -> tuple[int, list[str], str, str | None]:
     """Execute one CLI scenario and return ``(exit_code, error_codes, output, spawn_error)``."""
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = sanitized_subprocess_env(
+        extra={"PYTHONDONTWRITEBYTECODE": "1"},
+        key_env=attestation_key_env,
+    )
     has_repo_flag = any(arg == "--repo" or arg.startswith("--repo=") for arg in scenario_args)
     cmd = (
         [*base_cmd, *scenario_args]
@@ -351,8 +364,8 @@ def run_dual_run(
     if not scenario_specs:
         scenario_specs.append(_DualRunScenario(scenario_id="scenario-0", command="doctor"))
 
-    trusted_version = _probe_version(trusted_argv, repo_root)
-    candidate_version = _probe_version(candidate_argv, repo_root)
+    trusted_version = _probe_version(trusted_argv, repo_root, attestation_key_env=key_env)
+    candidate_version = _probe_version(candidate_argv, repo_root, attestation_key_env=key_env)
 
     scenario_reports: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
@@ -372,7 +385,7 @@ def run_dual_run(
 
         scenario_id = spec.scenario_id
         t_rc, t_errs, _t_out, t_spawn_err = _run_cli_scenario(
-            trusted_argv, scenario_argv, repo_root
+            trusted_argv, scenario_argv, repo_root, attestation_key_env=key_env
         )
         if t_spawn_err is not None:
             return CommandResult(
@@ -384,7 +397,7 @@ def run_dual_run(
             )
 
         c_rc, c_errs, _c_out, c_spawn_err = _run_cli_scenario(
-            candidate_argv, scenario_argv, repo_root
+            candidate_argv, scenario_argv, repo_root, attestation_key_env=key_env
         )
         if c_spawn_err is not None:
             return CommandResult(
