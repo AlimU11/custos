@@ -22,6 +22,7 @@ from custos.gate import (
     run_init,
     run_plan,
     run_tier,
+    run_validate,
     run_verify,
 )
 from custos.hygiene import run_hygiene
@@ -335,6 +336,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Overwrite existing [tool.custos] section and force-resync skills.",
     )
 
+    p_validate = subparsers.add_parser(
+        "validate",
+        help="Strictly validate a public custos contract document (YAML/JSON) offline.",
+    )
+    _add_common_flags(p_validate)
+    p_validate.add_argument("path", help="Path to contract document (YAML or JSON).")
+    p_validate.add_argument(
+        "--kind",
+        default="auto",
+        choices=("auto", "acceptance", "profile", "review", "receipt", "scenarios"),
+        help="Contract document kind (default: auto).",
+    )
+
     p_archive = subparsers.add_parser("archive-check", help="Verify an archived OpenSpec change.")
     _add_common_flags(p_archive)
     p_archive.add_argument("archived", help="Archived change directory name or path.")
@@ -548,6 +562,8 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             sync_skills=args.sync_skills,
             force=args.force,
         )
+    if cmd == "validate":
+        return run_validate(args.path, kind=args.kind)
     if cmd == "archive-check":
         return run_archive_check(
             repo_root,

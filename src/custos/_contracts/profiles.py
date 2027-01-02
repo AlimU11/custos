@@ -271,6 +271,17 @@ def _resolve_recursive(
                 is_policy_failure=True,
             )
 
+    from custos._contracts.schemas import validate_profile_doc  # noqa: PLC0415
+
+    schema_errors = validate_profile_doc(raw, profile_name=profile_name)
+    for err in schema_errors:
+        if err.get("code") == "schema.unknown_key":
+            raise ProfileError(
+                str(err["message"]),
+                code="schema.unknown_key",
+                is_policy_failure=True,
+            )
+
     child_obs = _validate_raw_obligations(profile_name, raw.get("obligations"))
     raw_min_tier = raw.get("minimum_tier")
     child_min_tier: str | None = str(raw_min_tier) if raw_min_tier is not None else None

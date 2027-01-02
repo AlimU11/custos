@@ -6,6 +6,7 @@ while maintaining a stable public import surface.
 
 from __future__ import annotations
 
+from custos._contracts.schemas import run_validate
 from custos._verification.acceptance import run_accept
 from custos._verification.archive import run_archive_check
 from custos._verification.dual_run import run_dual_run
@@ -24,5 +25,6 @@ __all__ = [
     "run_init",
     "run_plan",
     "run_tier",
+    "run_validate",
     "run_verify",
 ]
