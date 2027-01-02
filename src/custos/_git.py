@@ -259,7 +259,7 @@ def show_file_at_rev(repo_root: Path, rev: str, rel_path: str) -> str:
         UTF-8 decoded file contents at ``rev``.
     """
     posix_path = rel_path.replace("\\", "/")
-    return run_git(repo_root, "show", f"{rev}:{posix_path}")
+    return run_git(repo_root, "cat-file", "-p", f"{rev}:{posix_path}")
 
 
 def list_tracked_files(repo_root: Path) -> list[str]:

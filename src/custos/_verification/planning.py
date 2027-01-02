@@ -247,6 +247,93 @@ def resolve_trusted_acceptance_doc(
     return git_doc, errors
 
 
+def resolve_frozen_plan_tier(
+    repo_root: Path,
+    *,
+    acceptance_doc: dict[str, Any] | None,
+    frozen_arg: str | None,
+    change: str | None,
+    declared_tier: str | None,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Read the frozen ``PLAN`` ``risk_tier`` from Git and detect tier downgrades.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    acceptance_doc : dict[str, Any] or None
+        Working-tree ``acceptance.yaml`` mapping.
+    frozen_arg : str or None
+        Optional explicit ``--frozen`` revision argument.
+    change : str or None
+        Optional active OpenSpec change name.
+    declared_tier : str or None
+        Optional explicit CLI ``--tier`` argument.
+
+    Returns
+    -------
+    tuple[str | None, list[dict[str, Any]]]
+        ``(frozen_tier, downgrade_errors)``.
+    """
+    plan_ref = frozen_arg
+    if plan_ref is None and acceptance_doc is not None:
+        raw_plan = acceptance_doc.get("plan_sha")
+        if isinstance(raw_plan, str) and raw_plan.strip():
+            plan_ref = raw_plan.strip()
+
+    if plan_ref is None or change is None:
+        return None, []
+
+    try:
+        plan_sha = resolve_rev(repo_root, plan_ref)
+    except GitError:
+        return None, []
+
+    rel_acc = f"openspec/changes/{change}/acceptance.yaml"
+    try:
+        git_doc = yaml.safe_load(show_file_at_rev(repo_root, plan_sha, rel_acc))
+    except (GitError, yaml.YAMLError):
+        return None, []
+
+    if not isinstance(git_doc, dict):
+        return None, []
+
+    raw_frozen_tier = git_doc.get("risk_tier")
+    if not isinstance(raw_frozen_tier, str):
+        return None, []
+    frozen_tier = raw_frozen_tier
+    frozen_rank = tier_rank(frozen_tier)
+
+    errors: list[dict[str, Any]] = []
+    if declared_tier is not None and tier_rank(declared_tier) < frozen_rank:
+        errors.append(
+            {
+                "code": "risk.frozen_tier_downgrade",
+                "frozen_tier": frozen_tier,
+                "declared_tier": declared_tier,
+                "message": (
+                    f"Declared tier {declared_tier} cannot downgrade frozen PLAN tier "
+                    f"{frozen_tier} ({plan_sha[:8]})."
+                ),
+            }
+        )
+    if acceptance_doc is not None:
+        wt_tier = acceptance_doc.get("risk_tier")
+        if isinstance(wt_tier, str) and tier_rank(wt_tier) < frozen_rank:
+            errors.append(
+                {
+                    "code": "risk.frozen_tier_downgrade",
+                    "frozen_tier": frozen_tier,
+                    "declared_tier": wt_tier,
+                    "message": (
+                        f"Working-tree acceptance.yaml risk_tier ({wt_tier}) cannot downgrade "
+                        f"frozen PLAN tier {frozen_tier} ({plan_sha[:8]})."
+                    ),
+                }
+            )
+    return frozen_tier, errors
+
+
 def _resolve_plan_python(repo_root: Path, config: CustosConfig, override: str | None) -> Path:
     """Resolve the Python interpreter for pytest instance collection during ``plan``."""
     explicit = override or config.runner_python
