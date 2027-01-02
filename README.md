@@ -95,7 +95,7 @@ assert floor == "R0" and effective == "R1"
 
 ## Stage receipts and `R4` `dual_run` schema
 
-`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, `custos dual-run --write-receipt PATH`, and `custos hygiene --write-receipt PATH` emit SHA-bound JSON receipts with embedded `provenance` (`custos_version`, `producer`, optional `ci_run_id`) consumed by `custos accept`. When `CUSTOS_ATTESTATION_KEY` (or `--attestation-key-env`) is set, receipts are signed with HMAC-SHA256 using the Python standard library; `custos accept --require-attestation` verifies every receipt signature before acceptance.
+`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, `custos dual-run --write-receipt PATH`, and `custos hygiene --write-receipt PATH` emit SHA-bound JSON receipts with embedded `provenance` (`custos_version`, `producer`, optional `ci_run_id`) consumed by `custos accept`. When `CUSTOS_ATTESTATION_KEY` (or `--attestation-key-env`) is set, receipts are signed with HMAC-SHA256 using the Python standard library; `custos accept --require-attestation` verifies every receipt signature before acceptance. Candidate-executing subprocesses (`pytest`, `unittest`, `stand_commands`, `hygiene`, `mutate`, and RED-phase runs) have the configured attestation key environment variables stripped before launch; for untrusted external pull requests in CI, keep signing credentials on a separate trusted job/stage rather than sharing a runner with candidate code.
 
 For `R4` changes, `custos dual-run` runs a trusted reference CLI and a candidate CLI against the same clean revision and control scenarios (optionally validating independent expectations via `--scenarios-file PATH` and justifying expected bug-fix differences via `--allow-diff "<error_code_or_scenario>:<reason>"`) and writes a `dual_run` receipt:
 
@@ -121,13 +121,13 @@ In addition to receipt verification, `custos accept` always re-verifies Git ance
 
 ## Status
 
-Release `v0.4.0` (`custos-legis`). Building on `v0.3` (modular internals, `acceptance.yaml` `schema_version: 2`, parameterized `frozen_instances`, 7-state applicability matrices, monotonic consumer profiles, and pluggable Markdown example handlers), `v0.4.0` adds:
+Release `v0.4.1` (`custos-legis`). Building on `v0.3` (modular internals, `acceptance.yaml` `schema_version: 2`, parameterized `frozen_instances`, 7-state applicability matrices, monotonic consumer profiles, and pluggable Markdown example handlers), `v0.4.x` adds:
 
-- **Frozen test helper & fixture dependencies** (`custos plan --freeze-dependencies`) with non-importing AST hashing enforced in `verify` and `accept`.
-- **Non-destructive red-phase verification** (`custos plan --verify-red --change-type bugfix|feature|refactor`) via `git archive` export of `BASE` overlaid with `PLAN` tests.
-- **HMAC-SHA256 receipt attestation & provenance** across `verify`, `mutate`, `dual-run`, and `hygiene` receipts, enforced via `custos accept --require-attestation`.
+- **Frozen test helper & fixture dependencies** (`custos plan --freeze-dependencies`) with non-importing AST hashing and nested `conftest.py` rebinding detection (`plan.frozen_dependency_rebound`) enforced in `verify` and `accept`.
+- **Non-destructive red-phase verification** (`custos plan --verify-red --change-type bugfix|feature|refactor`) via `git archive` export of `BASE` overlaid with `PLAN` tests, classifying pytest setup/fixture `<error>` outcomes as `INVALID`.
+- **HMAC-SHA256 receipt attestation & provenance** across `verify`, `mutate`, `dual-run`, and `hygiene` receipts with subprocess key stripping, enforced via `custos accept --require-attestation`.
 - **Reviewer independence** (`enforce_reviewer_independence` / `--enforce-independent-review`) preventing self-approval against `BASE..HEAD` commit authors and committers.
-- **Executable profile obligations** enforced in `custos accept` directly from Git-trusted `PLAN` `acceptance.yaml`.
+- **Executable profile obligations** with strict `evidence` validation (`profile.invalid_evidence`) at `plan`, `verify`, and `accept`, enforced from Git-trusted `PLAN` `acceptance.yaml`.
 - **Independent dual-run expectations** (`custos dual-run --scenarios-file PATH`) catching shared bugs where trusted and candidate CLIs fail identically.
 
 All capabilities are specified under `openspec/specs/`.

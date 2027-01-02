@@ -17,6 +17,35 @@ if TYPE_CHECKING:
 DEFAULT_ATTESTATION_KEY_ENV = "CUSTOS_ATTESTATION_KEY"
 
 
+def sanitized_subprocess_env(
+    *,
+    extra: dict[str, str] | None = None,
+    key_env: str | None = None,
+) -> dict[str, str]:
+    """Return a copy of ``os.environ`` stripped of receipt attestation signing keys.
+
+    Parameters
+    ----------
+    extra : dict[str, str] or None, default=None
+        Optional environment variables to set in the returned mapping.
+    key_env : str or None, default=None
+        Optional custom attestation key environment variable name to strip
+        in addition to ``CUSTOS_ATTESTATION_KEY``.
+
+    Returns
+    -------
+    dict[str, str]
+        Sanitized environment dictionary safe to pass to candidate subprocesses.
+    """
+    env = dict(os.environ)
+    env.pop(DEFAULT_ATTESTATION_KEY_ENV, None)
+    if key_env:
+        env.pop(key_env, None)
+    if extra:
+        env.update(extra)
+    return env
+
+
 def _canonical_json_bytes(payload: dict[str, Any]) -> bytes:
     """Serialize a dictionary as compact deterministic UTF-8 JSON bytes."""
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

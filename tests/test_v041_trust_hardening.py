@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
 from custos.config import load_config
 from custos.gate import run_accept, run_plan, run_verify
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -103,7 +106,7 @@ def test_q10_nested_conftest_rebound_fails_verify_and_accept(tmp_path: Path) -> 
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "shadow fixture")
 
-    receipt = tmp_path / "verify_q10.json"
+    receipt = str(tmp_path / "verify_q10.json")
     ver = run_verify(
         repo,
         cfg,
@@ -236,7 +239,7 @@ def test_q12_attestation_key_stripped_from_pytest_subprocess(tmp_path: Path, mon
     monkeypatch.setenv("CUSTOS_ATTESTATION_KEY", "ephemeral-test-secret-default")
     monkeypatch.setenv("CUSTOM_SIGN_KEY", "ephemeral-test-secret-custom")
 
-    receipt = tmp_path / "verify_q12.json"
+    receipt = str(tmp_path / "verify_q12.json")
     ver = run_verify(
         repo,
         cfg,
@@ -326,7 +329,7 @@ def test_q13_unknown_profile_evidence_rejected_at_verify_and_accept(tmp_path: Pa
     _git(repo, "commit", "-m", "plan with invalid evidence")
     plan_sha = _git(repo, "rev-parse", "HEAD")
 
-    receipt = tmp_path / "verify_q13.json"
+    receipt = str(tmp_path / "verify_q13.json")
     ver = run_verify(
         repo,
         cfg,

@@ -19,6 +19,109 @@ _FORBIDDEN_DROP_KEYS: tuple[str, ...] = (
     "remove_checks",
 )
 
+VALID_OBLIGATION_EVIDENCE: frozenset[str] = frozenset(
+    {"test", "stand", "mutate", "matrix", "examples", "review", "dual_run"}
+)
+
+
+def validate_profile_obligations(
+    raw_obligations: Any,
+    *,
+    profile_name: str = "<plan>",
+) -> list[dict[str, Any]]:
+    """Validate declared profile obligations and their ``evidence`` kinds.
+
+    Parameters
+    ----------
+    raw_obligations : Any
+        Raw ``obligations`` field from a profile or ``acceptance.yaml``.
+    profile_name : str, default="<plan>"
+        Profile label used in diagnostic messages.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        Structured ``profile.invalid_evidence`` or ``profile.invalid_obligation``
+        violation dictionaries; empty when all obligations are valid.
+    """
+    if raw_obligations is None:
+        return []
+    if not isinstance(raw_obligations, list):
+        return [
+            {
+                "code": "profile.invalid_obligation",
+                "profile": profile_name,
+                "message": (
+                    f"Profile '{profile_name}' field 'obligations' must be a list of mappings."
+                ),
+            }
+        ]
+
+    errors: list[dict[str, Any]] = []
+    seen_evidence: dict[str, str] = {}
+    allowed_sorted = sorted(VALID_OBLIGATION_EVIDENCE)
+    for idx, entry in enumerate(raw_obligations):
+        if not isinstance(entry, dict):
+            errors.append(
+                {
+                    "code": "profile.invalid_obligation",
+                    "profile": profile_name,
+                    "message": (
+                        f"Profile '{profile_name}' obligations[{idx}] must be a mapping "
+                        f"with an 'id' key, got {type(entry).__name__}."
+                    ),
+                }
+            )
+            continue
+        oid = entry.get("id")
+        if not isinstance(oid, str) or not oid.strip():
+            errors.append(
+                {
+                    "code": "profile.invalid_obligation",
+                    "profile": profile_name,
+                    "message": (
+                        f"Profile '{profile_name}' obligations[{idx}] requires a "
+                        "non-empty string 'id'."
+                    ),
+                }
+            )
+            continue
+        clean_id = oid.strip()
+        ev = entry.get("evidence")
+        if not isinstance(ev, str) or not ev.strip() or ev not in VALID_OBLIGATION_EVIDENCE:
+            errors.append(
+                {
+                    "code": "profile.invalid_evidence",
+                    "profile": profile_name,
+                    "obligation": clean_id,
+                    "evidence": ev,
+                    "allowed": allowed_sorted,
+                    "message": (
+                        f"Profile '{profile_name}' obligation '{clean_id}' declares "
+                        f"unsupported evidence {ev!r}; allowed: {', '.join(allowed_sorted)}."
+                    ),
+                }
+            )
+            continue
+        prev = seen_evidence.get(clean_id)
+        if prev is not None and prev != ev:
+            errors.append(
+                {
+                    "code": "profile.invalid_evidence",
+                    "profile": profile_name,
+                    "obligation": clean_id,
+                    "evidence": ev,
+                    "allowed": allowed_sorted,
+                    "message": (
+                        f"Profile '{profile_name}' declares duplicate obligation '{clean_id}' "
+                        f"with conflicting evidence ({prev!r} vs {ev!r})."
+                    ),
+                }
+            )
+            continue
+        seen_evidence[clean_id] = ev
+    return errors
+
 
 class ProfileError(ValueError):
     """Error raised when loading or resolving an acceptance profile fails.
@@ -106,30 +209,16 @@ def _validate_raw_obligations(
 ) -> list[dict[str, Any]]:
     if raw_obligations is None:
         return []
-    if not isinstance(raw_obligations, list):
+    errors = validate_profile_obligations(raw_obligations, profile_name=profile_name)
+    if errors:
+        first = errors[0]
+        code = str(first["code"])
         raise ProfileError(
-            f"Profile '{profile_name}' field 'obligations' must be a list of mappings.",
-            code="profile.invalid_obligation",
-            is_policy_failure=False,
+            str(first["message"]),
+            code=code,
+            is_policy_failure=(code == "profile.invalid_evidence"),
         )
-    validated: list[dict[str, Any]] = []
-    for idx, entry in enumerate(raw_obligations):
-        if not isinstance(entry, dict):
-            raise ProfileError(
-                f"Profile '{profile_name}' obligations[{idx}] must be a mapping with an 'id' key, "
-                f"got {type(entry).__name__}.",
-                code="profile.invalid_obligation",
-                is_policy_failure=False,
-            )
-        oid = entry.get("id")
-        if not isinstance(oid, str) or not oid.strip():
-            raise ProfileError(
-                f"Profile '{profile_name}' obligations[{idx}] requires a non-empty string 'id'.",
-                code="profile.invalid_obligation",
-                is_policy_failure=False,
-            )
-        validated.append(dict(entry))
-    return validated
+    return [dict(entry) for entry in raw_obligations]
 
 
 def _merge_obligations(

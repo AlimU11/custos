@@ -16,7 +16,11 @@ from typing import Any
 import yaml
 
 from custos._adapters.pytest import collect_pytest_nodeids, parse_junit_instance_outcomes
-from custos._contracts.dependencies import check_frozen_dependencies, collect_frozen_dependencies
+from custos._contracts.dependencies import (
+    check_frozen_dependencies,
+    check_frozen_dependency_bindings,
+    collect_frozen_dependencies,
+)
 from custos._contracts.profiles import ProfileError, load_profile
 from custos._contracts.traceability import validate_traceability
 from custos._git import (
@@ -29,6 +33,7 @@ from custos._git import (
     show_file_at_rev,
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._verification.receipts import sanitized_subprocess_env
 from custos.config import (
     CustosConfig,
     RiskDowngradeError,
@@ -715,8 +720,11 @@ def check_frozen_dependencies_at_rev(
     repo_root: Path,
     head_sha: str,
     frozen_dependencies: dict[str, dict[str, dict[str, Any]]],
+    *,
+    plan_sha: str | None = None,
+    frozen_inventory: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Verify frozen helpers and fixtures remain unmodified at ``head_sha``.
+    """Verify frozen helpers and fixtures remain unmodified and unbound-changed at ``head_sha``.
 
     Parameters
     ----------
@@ -726,11 +734,17 @@ def check_frozen_dependencies_at_rev(
         Target commit SHA.
     frozen_dependencies : dict[str, dict[str, dict[str, Any]]]
         Frozen dependency inventory from ``PLAN``.
+    plan_sha : str or None, default=None
+        Optional trusted ``PLAN`` commit SHA used to verify dependency bindings.
+    frozen_inventory : dict[str, dict[str, dict[str, Any]]] or None, default=None
+        Optional frozen test inventory used together with ``plan_sha`` to detect
+        shadowing/rebinding (e.g. a nested ``conftest.py`` fixture override).
 
     Returns
     -------
     list[dict[str, Any]]
-        Violation records with error code ``plan.frozen_dependency_modified``.
+        Violation records with error codes ``plan.frozen_dependency_modified``
+        or ``plan.frozen_dependency_rebound``.
     """
 
     def _read_at_head(rel_path: str) -> str | None:
@@ -739,7 +753,19 @@ def check_frozen_dependencies_at_rev(
         except GitError:
             return None
 
-    return check_frozen_dependencies(frozen_dependencies, _read_at_head)
+    violations = check_frozen_dependencies(frozen_dependencies, _read_at_head)
+    if plan_sha and frozen_inventory:
+
+        def _read_at_plan(rel_path: str) -> str | None:
+            try:
+                return show_file_at_rev(repo_root, plan_sha, rel_path)
+            except GitError:
+                return None
+
+        violations.extend(
+            check_frozen_dependency_bindings(frozen_inventory, _read_at_plan, _read_at_head)
+        )
+    return violations
 
 
 def _run_red_phase_check(
@@ -790,7 +816,7 @@ def _run_red_phase_check(
             dest.write_text(content, encoding="utf-8")
 
         junit_path = Path(tmp_dir) / "red_junit.xml"
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        env = sanitized_subprocess_env(extra={"PYTHONDONTWRITEBYTECODE": "1"})
         cmd = [
             str(python_exe),
             "-m",
@@ -839,6 +865,8 @@ def _run_red_phase_check(
             ]
             if not matched:
                 state = "RED" if (change_type == "feature" and missing_api_hint) else "INVALID"
+            elif any(o == "error" for o in matched):
+                state = "INVALID"
             elif any(o == "skipped" for o in matched):
                 state = "INCONCLUSIVE"
             elif any(o == "failed" for o in matched):

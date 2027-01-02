@@ -12,7 +12,7 @@ import yaml
 
 from custos._git import GitError, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
-from custos._verification.receipts import write_receipt_file
+from custos._verification.receipts import sanitized_subprocess_env, write_receipt_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -227,11 +227,17 @@ def evaluate_suite(cases: Sequence[MutationCase]) -> tuple[list[MutationCaseResu
     return results, all_killed
 
 
-def _run_cmd_vector(repo_root: Path, cmd: Sequence[str]) -> Any:
+def _run_cmd_vector(
+    repo_root: Path,
+    cmd: Sequence[str],
+    *,
+    attestation_key_env: str | None = None,
+) -> Any:
     """Execute a subprocess command and decode stdout as JSON (falling back to stripped text)."""
     proc = subprocess.run(
         list(cmd),
         cwd=repo_root,
+        env=sanitized_subprocess_env(key_env=attestation_key_env),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -384,8 +390,12 @@ def run_mutate(
                     name=str(entry["name"]),
                     expected_healthy=entry["expected_healthy"],
                     expected_fault=entry["expected_fault"],
-                    baseline_fn=lambda c=b_cmd: _run_cmd_vector(repo_root, c),
-                    mutated_fn=lambda c=m_cmd: _run_cmd_vector(repo_root, c),
+                    baseline_fn=lambda c=b_cmd: _run_cmd_vector(
+                        repo_root, c, attestation_key_env=key_env
+                    ),
+                    mutated_fn=lambda c=m_cmd: _run_cmd_vector(
+                        repo_root, c, attestation_key_env=key_env
+                    ),
                 )
             )
 

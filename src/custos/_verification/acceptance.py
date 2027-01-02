@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from custos._contracts.profiles import validate_profile_obligations
 from custos._git import (
     GitError,
     list_changed_files,
@@ -272,26 +273,33 @@ def run_accept(
             )
             if isinstance(raw_frozen_deps, dict) and raw_frozen_deps:
                 dep_violations = check_frozen_dependencies_at_rev(
-                    repo_root, head_sha, raw_frozen_deps
+                    repo_root,
+                    head_sha,
+                    raw_frozen_deps,
+                    plan_sha=plan_sha,
+                    frozen_inventory=frozen_inventory,
                 )
                 checks["frozen_dependencies"] = "fail" if dep_violations else "pass"
                 errors.extend(dep_violations)
 
     profile_obligations: list[tuple[str, str]] = []
     raw_profile_obs = trusted_acc.get("obligations") if isinstance(trusted_acc, dict) else None
-    if isinstance(raw_profile_obs, list):
-        for entry in raw_profile_obs:
-            if not isinstance(entry, dict):
-                continue
-            oid = entry.get("id")
-            ev_kind = entry.get("evidence")
-            if (
-                isinstance(oid, str)
-                and oid.strip()
-                and isinstance(ev_kind, str)
-                and ev_kind in _PROFILE_EVIDENCE_MAP
-            ):
-                profile_obligations.append((oid.strip(), ev_kind))
+    if raw_profile_obs is not None:
+        prof_name = (
+            str(trusted_acc.get("profile", "<plan>"))
+            if isinstance(trusted_acc, dict)
+            else "<plan>"
+        )
+        prof_obs_errors = validate_profile_obligations(raw_profile_obs, profile_name=prof_name)
+        if prof_obs_errors:
+            checks["profile_obligations"] = "fail"
+            errors.extend(prof_obs_errors)
+        elif isinstance(raw_profile_obs, list):
+            for entry in raw_profile_obs:
+                oid = str(entry["id"]).strip()
+                ev_kind = str(entry["evidence"])
+                if ev_kind in _PROFILE_EVIDENCE_MAP:
+                    profile_obligations.append((oid, ev_kind))
 
     profile_requires_review = any(ev == "review" for _oid, ev in profile_obligations)
     satisfied: set[str] = set()

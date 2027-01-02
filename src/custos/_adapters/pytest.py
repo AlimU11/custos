@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+
+from custos._verification.receipts import sanitized_subprocess_env
 
 
 def parse_junit_instance_outcomes(junit_xml_path: Path) -> list[tuple[str, str, str, str]]:
@@ -35,7 +36,9 @@ def parse_junit_instance_outcomes(junit_xml_path: Path) -> list[tuple[str, str, 
         base_name = raw_name.split("[", 1)[0]
         if case.find("skipped") is not None:
             outcome = "skipped"
-        elif case.find("failure") is not None or case.find("error") is not None:
+        elif case.find("error") is not None:
+            outcome = "error"
+        elif case.find("failure") is not None:
             outcome = "failed"
         else:
             outcome = "passed"
@@ -70,6 +73,7 @@ def collect_pytest_nodeids(
     python_exe: Path,
     *,
     paths: list[str] | None = None,
+    attestation_key_env: str | None = None,
 ) -> tuple[bool, list[str], str]:
     """Collect concrete pytest nodeids (including ``[param]`` instances) via ``--collect-only``.
 
@@ -81,13 +85,18 @@ def collect_pytest_nodeids(
         Resolved Python interpreter used to invoke ``pytest``.
     paths : list[str] or None, default=None
         Optional relative test file paths restricting collection.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from the child process.
 
     Returns
     -------
     tuple[bool, list[str], str]
         ``(ok, sorted_nodeids, combined_output)``.
     """
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = sanitized_subprocess_env(
+        extra={"PYTHONDONTWRITEBYTECODE": "1"},
+        key_env=attestation_key_env,
+    )
     cmd = [
         str(python_exe),
         "-m",
@@ -241,7 +250,7 @@ def check_frozen_instances_executed(
                     "message": f"Frozen test instance {nodeid} was skipped at runtime.",
                 }
             )
-        elif any(outcome == "failed" for outcome in matched):
+        elif any(outcome in ("failed", "error") for outcome in matched):
             violations.append(
                 {
                     "code": "tests.frozen_instance_not_executed",
@@ -259,6 +268,8 @@ _PYTEST_INVOCATION_ERROR_CODES: frozenset[int] = frozenset({2, 3, 4})
 def run_pytest_detailed(
     repo_root: Path,
     python_exe: Path,
+    *,
+    attestation_key_env: str | None = None,
 ) -> tuple[bool, str, list[tuple[str, str, str, str]] | None]:
     """Execute ``pytest`` in ``repo_root`` returning detailed JUnit instance outcomes.
 
@@ -268,6 +279,8 @@ def run_pytest_detailed(
         Target Git repository directory.
     python_exe : Path
         Resolved Python interpreter used to invoke ``pytest``.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from the child process.
 
     Returns
     -------
@@ -275,7 +288,10 @@ def run_pytest_detailed(
         ``(passed, combined_output, detailed_junit_outcomes)``. Returns ``None``
         for outcomes if ``pytest`` failed to start/configure or produced no JUnit XML.
     """
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = sanitized_subprocess_env(
+        extra={"PYTHONDONTWRITEBYTECODE": "1"},
+        key_env=attestation_key_env,
+    )
     with tempfile.TemporaryDirectory(prefix="custos-junit-") as tmp_dir:
         junit_path = Path(tmp_dir) / "junit.xml"
         cmd = [
@@ -308,6 +324,8 @@ def run_pytest_detailed(
 def run_pytest(
     repo_root: Path,
     python_exe: Path,
+    *,
+    attestation_key_env: str | None = None,
 ) -> tuple[bool, str, list[tuple[str, str, str]]]:
     """Execute ``pytest`` in ``repo_root`` with ``--rootdir`` and JUnit XML reporting.
 
@@ -317,13 +335,17 @@ def run_pytest(
         Target Git repository directory.
     python_exe : Path
         Resolved Python interpreter used to invoke ``pytest``.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from the child process.
 
     Returns
     -------
     tuple[bool, str, list[tuple[str, str, str]]]
         ``(passed, combined_output, junit_outcomes)``.
     """
-    passed, output, detailed = run_pytest_detailed(repo_root, python_exe)
+    passed, output, detailed = run_pytest_detailed(
+        repo_root, python_exe, attestation_key_env=attestation_key_env
+    )
     if detailed is None:
         return passed, output, []
     summary = [(cls, base, outcome) for cls, base, _raw, outcome in detailed]

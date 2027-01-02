@@ -327,7 +327,7 @@ def evaluate_obligation_evidence(
                 resolved_state = ObligationState.NOT_COLLECTED
                 reason = f"Expected check {chk.nodeid} was not collected."
                 break
-            if any(o == "failed" for o in matched):
+            if any(o in ("failed", "error") for o in matched):
                 resolved_state = ObligationState.FAILED
                 reason = f"Check {chk.nodeid} failed."
                 break
