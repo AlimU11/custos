@@ -15,6 +15,7 @@ from custos._git import (
 )
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos._verification.planning import (
+    check_frozen_dependencies_at_rev,
     check_frozen_tests,
     resolve_frozen_plan_tier,
     resolve_trusted_acceptance_doc,
@@ -194,7 +195,7 @@ def run_accept(
                 errors=tuple(plan_errors),
             )
         errors.extend(plan_errors)
-        _trusted_acc, acc_tamper_errors = resolve_trusted_acceptance_doc(
+        trusted_acc, acc_tamper_errors = resolve_trusted_acceptance_doc(
             repo_root,
             plan_sha=plan_sha,
             acceptance_doc=acceptance_doc,
@@ -218,6 +219,15 @@ def run_accept(
                 "fail" if freeze_violations or plan_errors or acc_tamper_errors else "pass"
             )
             errors.extend(freeze_violations)
+            raw_frozen_deps = (
+                trusted_acc.get("frozen_dependencies") if trusted_acc is not None else None
+            )
+            if isinstance(raw_frozen_deps, dict) and raw_frozen_deps:
+                dep_violations = check_frozen_dependencies_at_rev(
+                    repo_root, head_sha, raw_frozen_deps
+                )
+                checks["frozen_dependencies"] = "fail" if dep_violations else "pass"
+                errors.extend(dep_violations)
 
     if rank >= _TIER_R3_RANK:
         review_doc, review_errors, is_tool_error = verify_review_verdict(

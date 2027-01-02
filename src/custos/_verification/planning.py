@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import ast
 import copy
+import io
 import os
+import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from custos._adapters.pytest import collect_pytest_nodeids
+from custos._adapters.pytest import collect_pytest_nodeids, parse_junit_instance_outcomes
+from custos._contracts.dependencies import check_frozen_dependencies, collect_frozen_dependencies
 from custos._contracts.profiles import ProfileError, load_profile
 from custos._contracts.traceability import validate_traceability
 from custos._git import (
@@ -42,6 +47,8 @@ _PROTECTED_ACCEPTANCE_KEYS: tuple[str, ...] = (
     "requirements",
     "obligations",
     "frozen_instances",
+    "frozen_dependencies",
+    "red_phase",
     "allow_empty_reason",
 )
 _PARAMETRIZE_MIN_ARGS = 2
@@ -704,6 +711,167 @@ def resolve_trusted_frozen_inventory(
     return trusted_inventory, plan_sha, errors, False
 
 
+def check_frozen_dependencies_at_rev(
+    repo_root: Path,
+    head_sha: str,
+    frozen_dependencies: dict[str, dict[str, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Verify frozen helpers and fixtures remain unmodified at ``head_sha``.
+
+    Parameters
+    ----------
+    repo_root : Path
+        Target Git repository directory.
+    head_sha : str
+        Target commit SHA.
+    frozen_dependencies : dict[str, dict[str, dict[str, Any]]]
+        Frozen dependency inventory from ``PLAN``.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        Violation records with error code ``plan.frozen_dependency_modified``.
+    """
+
+    def _read_at_head(rel_path: str) -> str | None:
+        try:
+            return show_file_at_rev(repo_root, head_sha, rel_path)
+        except GitError:
+            return None
+
+    return check_frozen_dependencies(frozen_dependencies, _read_at_head)
+
+
+def _run_red_phase_check(
+    repo_root: Path,
+    *,
+    base_sha: str,
+    plan_sha: str,
+    frozen_inventory: dict[str, dict[str, dict[str, Any]]],
+    python_exe: Path,
+    change_type: str,
+) -> tuple[dict[str, str], list[dict[str, Any]], bool]:
+    """Execute frozen tests on an isolated ``BASE`` export overlaid with ``PLAN`` tests.
+
+    Returns ``(results_by_test_id, errors, is_tool_error)``.
+    """
+    with tempfile.TemporaryDirectory(prefix="custos-red-") as tmp_dir:
+        sandbox = Path(tmp_dir) / "base"
+        sandbox.mkdir()
+        arch = subprocess.run(
+            ["git", "archive", "--format=tar", base_sha],
+            cwd=repo_root,
+            capture_output=True,
+            check=False,
+        )
+        if arch.returncode != 0:
+            err_msg = arch.stderr.decode("utf-8", errors="replace").strip()
+            return (
+                {},
+                [{"code": "plan.red_phase_error", "message": f"git archive failed: {err_msg}"}],
+                True,
+            )
+        with tarfile.open(fileobj=io.BytesIO(arch.stdout), mode="r:") as tf:
+            tf.extractall(sandbox, filter="data")
+
+        # Overlay frozen test files and any conftest.py changed in BASE..PLAN.
+        overlay_paths: set[str] = set(frozen_inventory.keys())
+        for status, path, _old in list_changed_status(repo_root, base_sha, plan_sha):
+            if status != "D" and Path(path).name == "conftest.py":
+                overlay_paths.add(path)
+
+        for rel_path in sorted(overlay_paths):
+            try:
+                content = show_file_at_rev(repo_root, plan_sha, rel_path)
+            except GitError:
+                continue
+            dest = sandbox / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+
+        junit_path = Path(tmp_dir) / "red_junit.xml"
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        cmd = [
+            str(python_exe),
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            f"--rootdir={sandbox}",
+            f"--junitxml={junit_path}",
+            *sorted(frozen_inventory.keys()),
+        ]
+        proc = subprocess.run(
+            cmd,
+            cwd=sandbox,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        combined = (proc.stdout + "\n" + proc.stderr).strip()
+        detailed = parse_junit_instance_outcomes(junit_path) if junit_path.is_file() else []
+
+    results: dict[str, str] = {}
+    errors: list[dict[str, Any]] = []
+    missing_api_hint = any(
+        tok in combined for tok in ("ModuleNotFoundError", "ImportError", "AttributeError")
+    )
+
+    for rel_path, tests in sorted(frozen_inventory.items()):
+        mod_path = rel_path.removesuffix(".py").replace("/", ".")
+        for test_name in sorted(tests):
+            tid = f"{rel_path}::{test_name}"
+            if "." in test_name:
+                cls_name, fn_name = test_name.split(".", 1)
+                exact_cls = f"{mod_path}.{cls_name}"
+            else:
+                fn_name = test_name
+                exact_cls = mod_path
+
+            matched = [
+                outcome
+                for classname, base_name, _raw_name, outcome in detailed
+                if classname == exact_cls and base_name == fn_name
+            ]
+            if not matched:
+                state = "RED" if (change_type == "feature" and missing_api_hint) else "INVALID"
+            elif any(o == "skipped" for o in matched):
+                state = "INCONCLUSIVE"
+            elif any(o == "failed" for o in matched):
+                state = "RED"
+            else:
+                state = "GREEN"
+
+            results[tid] = state
+            if state in ("INVALID", "INCONCLUSIVE"):
+                errors.append(
+                    {
+                        "code": "plan.red_phase_invalid",
+                        "test": tid,
+                        "state": state,
+                        "message": f"RED-phase check for {tid} classified as {state}.",
+                    }
+                )
+            elif state == "GREEN" and change_type in ("bugfix", "feature"):
+                errors.append(
+                    {
+                        "code": "plan.red_phase_not_red",
+                        "test": tid,
+                        "state": state,
+                        "message": (
+                            f"Frozen test {tid} already passes (GREEN) on BASE for "
+                            f"change_type='{change_type}'."
+                        ),
+                    }
+                )
+
+    return results, errors, False
+
+
 def run_plan(
     repo_root: Path,
     config: CustosConfig,
@@ -715,6 +883,9 @@ def run_plan(
     declared_tier: str | None = None,
     allow_empty_reason: str | None = None,
     freeze_instances: bool = False,
+    freeze_dependencies: bool = False,
+    verify_red: bool = False,
+    change_type: str = "bugfix",
     runner_python: str | None = None,
     schema_version: int | None = None,
 ) -> CommandResult:
@@ -733,23 +904,29 @@ def run_plan(
     head : str, default="HEAD"
         ``PLAN`` commit revision containing frozen tests.
     profile : str, default="pure"
-        Acceptance profile template (``pure``, ``io``, ``storage``, ``optimizer``, ``cli``).
+        Acceptance profile template (built-in or project-local).
     declared_tier : str or None, default=None
         Optional explicitly declared risk tier (must be ``>= floor``).
     allow_empty_reason : str or None, default=None
         Optional explicit justification permitting an empty frozen test set at ``R2+``.
     freeze_instances : bool, default=False
         Whether to collect and freeze concrete parameterized ``pytest`` nodeids.
+    freeze_dependencies : bool, default=False
+        Whether to freeze AST hashes of fixtures and local helpers used by frozen tests.
+    verify_red : bool, default=False
+        Whether to run frozen tests against ``BASE`` to verify pre-implementation RED phase.
+    change_type : str, default="bugfix"
+        Change type policy for ``--verify-red`` (``"bugfix"``, ``"feature"``, or ``"refactor"``).
     runner_python : str or None, default=None
-        Optional Python interpreter path for ``pytest --collect-only``.
+        Optional Python interpreter path for ``pytest`` collection or RED-phase runs.
     schema_version : int or None, default=None
         Optional explicit ``acceptance.yaml`` schema version (``1`` or ``2``).
 
     Returns
     -------
     CommandResult
-        Structured plan summary with exit code ``0``, ``1`` (downgrade or empty
-        frozen tests), or ``2`` (dirty checkout / missing change).
+        Structured plan summary with exit code ``0``, ``1`` (downgrade, empty
+        frozen tests, or RED-phase violation), or ``2`` (dirty checkout / missing change).
     """
     try:
         require_clean_checkout(repo_root)
@@ -920,6 +1097,44 @@ def run_plan(
                 )
             frozen_instances = collected
 
+    should_freeze_dependencies = freeze_dependencies or config.freeze_dependencies
+    frozen_dependencies: dict[str, dict[str, dict[str, str]]] = {}
+    if should_freeze_dependencies and frozen_inventory:
+
+        def _read_at_plan(rel_path: str) -> str | None:
+            try:
+                return show_file_at_rev(repo_root, plan_sha, rel_path)
+            except GitError:
+                return None
+
+        frozen_dependencies = collect_frozen_dependencies(frozen_inventory, _read_at_plan)
+
+    red_phase_doc: dict[str, Any] | None = None
+    if verify_red and frozen_inventory:
+        py_exe = _resolve_plan_python(repo_root, config, runner_python)
+        red_results, red_errors, is_red_tool_err = _run_red_phase_check(
+            repo_root,
+            base_sha=base_sha,
+            plan_sha=plan_sha,
+            frozen_inventory=frozen_inventory,
+            python_exe=py_exe,
+            change_type=change_type,
+        )
+        red_phase_doc = {"change_type": change_type, "results": red_results}
+        if red_errors:
+            return CommandResult(
+                command="plan",
+                status="error" if is_red_tool_err else "fail",
+                exit_code=EXIT_ERROR if is_red_tool_err else EXIT_FAIL,
+                data={
+                    "change": change,
+                    "base_sha": base_sha,
+                    "plan_sha": plan_sha,
+                    "red_phase": red_phase_doc,
+                },
+                errors=tuple(red_errors),
+            )
+
     acceptance_path = change_dir / "acceptance.yaml"
     existing_doc: dict[str, Any] = {}
     if acceptance_path.is_file():
@@ -937,6 +1152,8 @@ def run_plan(
         else (
             schema_v2
             if should_freeze_instances
+            or should_freeze_dependencies
+            or verify_red
             or existing_doc.get("schema_version") == schema_v2
             or "requirements" in existing_doc
             or "dimensions" in existing_doc
@@ -963,6 +1180,10 @@ def run_plan(
     acceptance_doc["frozen_tests"] = frozen_inventory
     if should_freeze_instances:
         acceptance_doc["frozen_instances"] = frozen_instances
+    if should_freeze_dependencies:
+        acceptance_doc["frozen_dependencies"] = frozen_dependencies
+    if red_phase_doc is not None:
+        acceptance_doc["red_phase"] = red_phase_doc
     if trimmed_reason:
         acceptance_doc["allow_empty_reason"] = trimmed_reason
 

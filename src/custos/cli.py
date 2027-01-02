@@ -153,6 +153,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Collect and freeze concrete parameterized pytest nodeids (schema_version: 2).",
     )
     p_plan.add_argument(
+        "--freeze-dependencies",
+        action="store_true",
+        help="Freeze AST hashes of fixtures and local helpers referenced by frozen tests.",
+    )
+    p_plan.add_argument(
+        "--verify-red",
+        action="store_true",
+        help="Run frozen tests against BASE to verify pre-implementation RED phase.",
+    )
+    p_plan.add_argument(
+        "--change-type",
+        choices=("bugfix", "feature", "refactor"),
+        default="bugfix",
+        help="Change type policy for --verify-red (default: bugfix).",
+    )
+    p_plan.add_argument(
         "--runner-python",
         default=None,
         help="Path to the project Python interpreter for pytest instance collection.",
@@ -349,6 +365,9 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             declared_tier=args.tier,
             allow_empty_reason=args.allow_empty_reason,
             freeze_instances=args.freeze_instances,
+            freeze_dependencies=args.freeze_dependencies,
+            verify_red=args.verify_red,
+            change_type=args.change_type,
             runner_python=args.runner_python,
             schema_version=args.schema_version,
         )

@@ -37,7 +37,7 @@ The distribution is published on PyPI as `custos-legis`; the CLI command (`custo
 ```console
 custos doctor
 custos tier --base BASE
-custos plan <change> --base BASE [--allow-empty-reason "..."] [--freeze-instances] [--schema-version 1|2]
+custos plan <change> --base BASE [--allow-empty-reason "..."] [--freeze-instances] [--freeze-dependencies] [--verify-red --change-type bugfix|feature|refactor] [--schema-version 1|2]
 custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH]
 custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR]
 custos dual-run --base BASE --trusted-cmd CMD --candidate-cmd CMD [--scenario ARGS ...] [--allow-diff KEY:REASON ...] [--write-receipt PATH]
