@@ -12,13 +12,13 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         env:
           GIT_DEFAULT_HASH: sha256
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -38,3 +38,9 @@ jobs:
         run: |
           uv run custos doctor
           uv run custos hygiene
+
+      - name: Dogfood custos tier and evidence on Pull Request
+        if: github.event_name == 'pull_request'
+        run: |
+          uv run custos tier --base "origin/${{ github.base_ref }}"
+          uv run custos evidence --base "origin/${{ github.base_ref }}"
