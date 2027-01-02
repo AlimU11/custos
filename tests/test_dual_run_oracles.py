@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from custos.cli import EXIT_ERROR, EXIT_FAIL, EXIT_OK, main
+from custos.skills import run_skills_sync
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -49,6 +50,7 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
         "[tool.custos]\nopenspec = false\ndefault_tier = 'R1'\n",
         encoding="utf-8",
     )
+    run_skills_sync(repo)
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
     base_sha = _git(repo, "rev-parse", "HEAD")
@@ -60,7 +62,7 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _self_cli_cmd() -> str:
-    return f'"{sys.executable}" -m custos'
+    return f'"{sys.executable}" -m custos.cli'
 
 
 def test_dual_run_scenarios_file_passes_when_expectations_met(

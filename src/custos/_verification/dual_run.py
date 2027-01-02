@@ -6,7 +6,11 @@ import json
 import os
 import shlex
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import yaml
 
 from custos._git import GitError, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
@@ -14,9 +18,112 @@ from custos._verification.receipts import write_receipt_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
     from custos.config import CustosConfig
+
+
+@dataclass(frozen=True)
+class _DualRunScenario:
+    """Internal normalized representation of one dual-run scenario."""
+
+    scenario_id: str
+    command: str
+    expected_exit_code: int | None = None
+    expected_error_codes: tuple[str, ...] | None = None
+
+
+def _load_scenarios_file(
+    scenarios_file: str,
+) -> tuple[list[_DualRunScenario], str | None]:
+    """Load and validate a YAML scenarios file for ``custos dual-run``."""
+    path = Path(scenarios_file)
+    if not path.is_file():
+        return [], f"Scenarios file not found: {path}"
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        return [], f"Failed to parse scenarios file {path}: {exc}"
+    if not isinstance(raw, dict) or not isinstance(raw.get("scenarios"), list):
+        return [], f"Scenarios file {path} must contain a top-level 'scenarios' list."
+
+    loaded: list[_DualRunScenario] = []
+    for idx, entry in enumerate(raw["scenarios"]):
+        if not isinstance(entry, dict):
+            return [], f"Scenarios file {path} entry [{idx}] must be a mapping."
+        cmd = entry.get("command")
+        if not isinstance(cmd, str) or not cmd.strip():
+            return [], f"Scenarios file {path} entry [{idx}] requires a non-empty string 'command'."
+        raw_id = entry.get("id")
+        if raw_id is None:
+            sid = f"scenario-{idx}"
+        elif isinstance(raw_id, str) and raw_id.strip():
+            sid = raw_id.strip()
+        else:
+            return [], f"Scenarios file {path} entry [{idx}] 'id' must be a non-empty string."
+
+        exp_exit: int | None = None
+        exp_codes: tuple[str, ...] | None = None
+        expected = entry.get("expected")
+        if expected is not None:
+            if not isinstance(expected, dict):
+                return [], f"Scenarios file {path} entry '{sid}' 'expected' must be a mapping."
+            if "exit_code" in expected:
+                raw_exit = expected["exit_code"]
+                if isinstance(raw_exit, bool) or not isinstance(raw_exit, int):
+                    return (
+                        [],
+                        f"Scenarios file {path} entry '{sid}' expected.exit_code must be an int.",
+                    )
+                exp_exit = raw_exit
+            if "error_codes" in expected:
+                raw_codes = expected["error_codes"]
+                if not isinstance(raw_codes, list) or not all(
+                    isinstance(c, str) and c.strip() for c in raw_codes
+                ):
+                    return (
+                        [],
+                        (
+                            f"Scenarios file {path} entry '{sid}' expected.error_codes must be a "
+                            "list of non-empty strings."
+                        ),
+                    )
+                exp_codes = tuple(c.strip() for c in raw_codes)
+        loaded.append(
+            _DualRunScenario(
+                scenario_id=sid,
+                command=cmd.strip(),
+                expected_exit_code=exp_exit,
+                expected_error_codes=exp_codes,
+            )
+        )
+    return loaded, None
+
+
+def _check_expectation(
+    spec: _DualRunScenario,
+    candidate_rc: int,
+    candidate_errors: list[str],
+) -> tuple[bool | None, str | None]:
+    """Evaluate optional independent expectations against candidate outcomes."""
+    if spec.expected_exit_code is None and spec.expected_error_codes is None:
+        return None, None
+    reasons: list[str] = []
+    if spec.expected_exit_code is not None and candidate_rc != spec.expected_exit_code:
+        reasons.append(f"expected exit_code={spec.expected_exit_code}, got {candidate_rc}")
+    if spec.expected_error_codes is not None:
+        if not spec.expected_error_codes:
+            if candidate_errors:
+                reasons.append(f"expected no error_codes, got {candidate_errors}")
+        else:
+            missing = [c for c in spec.expected_error_codes if c not in candidate_errors]
+            if missing:
+                reasons.append(
+                    f"expected error_codes {list(spec.expected_error_codes)}, "
+                    f"missing {missing} (got {candidate_errors})"
+                )
+    if reasons:
+        return False, "; ".join(reasons)
+    return True, None
 
 
 def _split_command(cmd_str: str) -> list[str]:
@@ -129,6 +236,7 @@ def run_dual_run(
     trusted_cmd: str,
     candidate_cmd: str,
     scenarios: Sequence[str] = (),
+    scenarios_file: str | None = None,
     allow_diffs: Sequence[str] = (),
     write_receipt: str | None = None,
     attestation_key_env: str | None = None,
@@ -151,6 +259,8 @@ def run_dual_run(
         Command string invoking the candidate ``custos`` CLI.
     scenarios : Sequence[str], default=()
         CLI argument strings executed against both CLIs (defaults to ``("doctor",)``).
+    scenarios_file : str or None, default=None
+        Optional YAML file declaring scenarios with independent ``expected`` oracles.
     allow_diffs : Sequence[str], default=()
         Explicit ``"<error_code_or_scenario>:<reason>"`` justifications for expected divergences.
     write_receipt : str or None, default=None
@@ -214,14 +324,35 @@ def run_dual_run(
             errors=({"code": "dual_run.invalid_allow_diff", "message": allow_err},),
         )
 
-    effective_scenarios = list(scenarios) if scenarios else ["doctor"]
+    scenario_specs: list[_DualRunScenario] = []
+    if scenarios_file is not None:
+        file_specs, file_err = _load_scenarios_file(scenarios_file)
+        if file_err is not None:
+            return CommandResult(
+                command="dual-run",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={"scenarios_file": scenarios_file},
+                errors=({"code": "dual_run.invalid_scenarios_file", "message": file_err},),
+            )
+        scenario_specs.extend(file_specs)
+
+    offset = len(scenario_specs)
+    scenario_specs.extend(
+        _DualRunScenario(scenario_id=f"scenario-{offset + idx}", command=raw_s)
+        for idx, raw_s in enumerate(scenarios)
+    )
+    if not scenario_specs:
+        scenario_specs.append(_DualRunScenario(scenario_id="scenario-0", command="doctor"))
+
     trusted_version = _probe_version(trusted_argv, repo_root)
     candidate_version = _probe_version(candidate_argv, repo_root)
 
     scenario_reports: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
 
-    for idx, raw_scenario in enumerate(effective_scenarios):
+    for spec in scenario_specs:
+        raw_scenario = spec.command
         try:
             scenario_argv = _split_command(raw_scenario)
         except ValueError as exc:
@@ -233,7 +364,7 @@ def run_dual_run(
                 errors=({"code": "dual_run.invalid_scenario", "message": str(exc)},),
             )
 
-        scenario_id = f"scenario-{idx}"
+        scenario_id = spec.scenario_id
         t_rc, t_errs, _t_out, t_spawn_err = _run_cli_scenario(
             trusted_argv, scenario_argv, repo_root
         )
@@ -270,6 +401,8 @@ def run_dual_run(
                 if diff_codes and all(code in allow_map for code in diff_codes):
                     allowed_reason = "; ".join(sorted({allow_map[code] for code in diff_codes}))
 
+        expectation_met, exp_fail_reason = _check_expectation(spec, c_rc, c_errs)
+
         report: dict[str, Any] = {
             "id": scenario_id,
             "scenario": raw_scenario,
@@ -280,7 +413,24 @@ def run_dual_run(
             "match": exact_match,
             "allowed_diff_reason": allowed_reason,
         }
+        if expectation_met is not None:
+            report["expectation_met"] = expectation_met
         scenario_reports.append(report)
+
+        if expectation_met is False:
+            errors.append(
+                {
+                    "code": "dual_run.expectation_failed",
+                    "scenario_id": scenario_id,
+                    "scenario": raw_scenario,
+                    "candidate_exit_code": c_rc,
+                    "candidate_errors": c_errs,
+                    "message": (
+                        f"Dual-run scenario '{scenario_id}' failed independent expectation: "
+                        f"{exp_fail_reason}."
+                    ),
+                }
+            )
 
         if not exact_match and allowed_reason is None:
             errors.append(

@@ -299,6 +299,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="CLI arguments to execute on both CLIs (repeatable; defaults to 'doctor').",
     )
     p_dual.add_argument(
+        "--scenarios-file",
+        default=None,
+        help="Path to a YAML file declaring dual-run scenarios with independent expectations.",
+    )
+    p_dual.add_argument(
         "--allow-diff",
         dest="allow_diffs",
         action="append",
@@ -469,6 +474,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             trusted_cmd=args.trusted_cmd,
             candidate_cmd=args.candidate_cmd,
             scenarios=args.scenarios,
+            scenarios_file=args.scenarios_file,
             allow_diffs=args.allow_diffs,
             write_receipt=args.write_receipt,
             attestation_key_env=args.attestation_key_env,
