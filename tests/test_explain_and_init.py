@@ -277,6 +277,7 @@ def test_explain_r3_missing_review_shows_review_section_and_hint(
         cfg,
         change="exp-r3",
         base=base_sha,
+        declared_tier="R3",
         runner_python=sys.executable,
     )
     assert plan_res.exit_code == 0, plan_res.errors

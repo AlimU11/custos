@@ -13,10 +13,13 @@ from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos.config import ConfigError, CustosConfig, RiskDowngradeError, load_config
 from custos.evidence import run_evidence
 from custos.gate import (
+    format_explain_text,
     run_accept,
     run_archive_check,
     run_doctor,
     run_dual_run,
+    run_explain,
+    run_init,
     run_plan,
     run_tier,
     run_verify,
@@ -267,6 +270,71 @@ def build_parser() -> argparse.ArgumentParser:
         help="Require review.json reviewer_id to differ from commit authors in BASE..HEAD.",
     )
 
+    p_explain = subparsers.add_parser(
+        "explain",
+        help="Explain why change acceptance is allowed or blocked with actionable next steps.",
+    )
+    _add_common_flags(p_explain)
+    p_explain.add_argument("change", nargs="?", default=None, help="Optional OpenSpec change name.")
+    p_explain.add_argument("--base", required=True, help="Base Git revision.")
+    p_explain.add_argument("--head", default="HEAD", help="Target Git revision (default: HEAD).")
+    p_explain.add_argument("--frozen", default=None, help="Frozen PLAN commit SHA.")
+    p_explain.add_argument("--review", default=None, help="Path to SHA-bound review.json (R3+).")
+    p_explain.add_argument("--tier", default=None, help="Declared risk tier (R0-R4).")
+    p_explain.add_argument(
+        "--receipt",
+        dest="receipts",
+        action="append",
+        default=[],
+        help="Path to a SHA-bound JSON stage receipt (repeatable).",
+    )
+    p_explain.add_argument(
+        "--receipt-dir",
+        default=None,
+        help="Optional directory containing SHA-bound *.json stage receipts.",
+    )
+    p_explain.add_argument(
+        "--require-attestation",
+        action="store_true",
+        help="Require valid HMAC-SHA256 attestation on every stage receipt.",
+    )
+    p_explain.add_argument(
+        "--attestation-key-env",
+        default=None,
+        help="Environment variable name holding the HMAC-SHA256 verification key.",
+    )
+    p_explain.add_argument(
+        "--enforce-independent-review",
+        action="store_true",
+        help="Require review.json reviewer_id to differ from commit authors in BASE..HEAD.",
+    )
+
+    p_init = subparsers.add_parser(
+        "init",
+        help="Idempotently scaffold [tool.custos] configuration in pyproject.toml.",
+    )
+    _add_common_flags(p_init)
+    p_init.add_argument(
+        "--profile",
+        default="pure",
+        help="Default acceptance profile hint (default: pure).",
+    )
+    p_init.add_argument(
+        "--openspec",
+        action="store_true",
+        help="Enable openspec = true and create openspec/specs and openspec/changes.",
+    )
+    p_init.add_argument(
+        "--sync-skills",
+        action="store_true",
+        help="Sync bundled role skills into .agents/skills.",
+    )
+    p_init.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing [tool.custos] section and force-resync skills.",
+    )
+
     p_archive = subparsers.add_parser("archive-check", help="Verify an archived OpenSpec change.")
     _add_common_flags(p_archive)
     p_archive.add_argument("archived", help="Archived change directory name or path.")
@@ -456,6 +524,30 @@ def _dispatch(args: argparse.Namespace, repo_root: Path, config: CustosConfig) -
             attestation_key_env=args.attestation_key_env,
             enforce_independent_review=args.enforce_independent_review,
         )
+    if cmd == "explain":
+        return run_explain(
+            repo_root,
+            config,
+            change=args.change,
+            base=args.base,
+            head=args.head,
+            frozen=args.frozen,
+            review_path=args.review,
+            declared_tier=args.tier,
+            receipt_paths=args.receipts,
+            receipt_dir=args.receipt_dir,
+            require_attestation=args.require_attestation,
+            attestation_key_env=args.attestation_key_env,
+            enforce_independent_review=args.enforce_independent_review,
+        )
+    if cmd == "init":
+        return run_init(
+            repo_root,
+            profile=args.profile,
+            openspec=args.openspec,
+            sync_skills=args.sync_skills,
+            force=args.force,
+        )
     if cmd == "archive-check":
         return run_archive_check(
             repo_root,
@@ -600,7 +692,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             errors=({"code": "cli.unexpected_error", "message": str(exc)},),
         )
 
-    sys.stdout.write(f"{format_result(result, fmt)}\n")
+    if fmt == "text" and result.command == "explain" and "sections" in result.data:
+        sys.stdout.write(f"{format_explain_text(result)}\n")
+    else:
+        sys.stdout.write(f"{format_result(result, fmt)}\n")
     return result.exit_code
 
 
