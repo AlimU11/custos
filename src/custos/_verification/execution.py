@@ -32,6 +32,7 @@ from custos._git import (
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos._verification.planning import (
     check_frozen_tests,
+    resolve_trusted_acceptance_doc,
     resolve_trusted_frozen_instances,
     resolve_trusted_frozen_inventory,
 )
@@ -319,9 +320,11 @@ def run_verify(
                 tests_ok, test_output, detailed_outcomes = run_pytest_detailed(
                     repo_root, python_exe
                 )
-                junit_outcomes = [
-                    (cls, base_n, outcome) for cls, base_n, _raw_n, outcome in detailed_outcomes
-                ]
+                junit_outcomes = (
+                    [(cls, base_n, outcome) for cls, base_n, _raw_n, outcome in detailed_outcomes]
+                    if detailed_outcomes is not None
+                    else None
+                )
             else:
                 tests_ok, test_output, junit_outcomes = run_test_runner(
                     repo_root, config.runner, python_exe
@@ -343,6 +346,7 @@ def run_verify(
                 )
 
     plan_sha: str | None = None
+    trusted_acceptance_doc = acceptance_doc
     if rank >= _TIER_R2_RANK:
         frozen_inventory, plan_sha, plan_errors, is_plan_tool_error = (
             resolve_trusted_frozen_inventory(
@@ -352,6 +356,7 @@ def run_verify(
                 head_sha=head_sha,
                 acceptance_doc=acceptance_doc,
                 frozen_arg=frozen,
+                change=change,
             )
         )
         if is_plan_tool_error:
@@ -368,6 +373,14 @@ def run_verify(
             )
         errors.extend(plan_errors)
 
+        trusted_acceptance_doc, acc_tamper_errors = resolve_trusted_acceptance_doc(
+            repo_root,
+            plan_sha=plan_sha,
+            acceptance_doc=acceptance_doc,
+            change=change,
+        )
+        errors.extend(acc_tamper_errors)
+
         if frozen_inventory is None:
             errors.append(
                 {
@@ -380,7 +393,9 @@ def run_verify(
         else:
             frozen_count = sum(len(tests) for tests in frozen_inventory.values())
             raw_reason = (
-                acceptance_doc.get("allow_empty_reason") if acceptance_doc is not None else None
+                trusted_acceptance_doc.get("allow_empty_reason")
+                if trusted_acceptance_doc is not None
+                else None
             )
             has_empty_reason = isinstance(raw_reason, str) and bool(raw_reason.strip())
             if frozen_count == 0 and not has_empty_reason:
@@ -393,8 +408,12 @@ def run_verify(
                         ),
                     }
                 )
-            freeze_violations = check_frozen_tests(repo_root, head_sha, frozen_inventory)
-            checks["frozen_tests"] = "fail" if freeze_violations or plan_errors else "pass"
+            freeze_violations = check_frozen_tests(
+                repo_root, head_sha, frozen_inventory, plan_sha=plan_sha
+            )
+            checks["frozen_tests"] = (
+                "fail" if freeze_violations or plan_errors or acc_tamper_errors else "pass"
+            )
             errors.extend(freeze_violations)
             if junit_outcomes is not None and frozen_count > 0:
                 exec_violations = check_frozen_tests_executed(frozen_inventory, junit_outcomes)
@@ -404,7 +423,7 @@ def run_verify(
             frozen_instances, inst_tamper_errors = resolve_trusted_frozen_instances(
                 repo_root,
                 plan_sha=plan_sha,
-                acceptance_doc=acceptance_doc,
+                acceptance_doc=trusted_acceptance_doc,
                 change=change,
             )
             errors.extend(inst_tamper_errors)
@@ -416,12 +435,14 @@ def run_verify(
                 errors.extend(inst_violations)
 
     matrix_summary: dict[str, Any] | None = None
-    if acceptance_doc is not None and isinstance(acceptance_doc.get("requirements"), dict):
-        trace_errors = validate_traceability(repo_root, acceptance_doc, change=change)
+    if trusted_acceptance_doc is not None and isinstance(
+        trusted_acceptance_doc.get("requirements"), dict
+    ):
+        trace_errors = validate_traceability(repo_root, trusted_acceptance_doc, change=change)
         checks["traceability"] = "fail" if trace_errors else "pass"
         errors.extend(trace_errors)
 
-        obligations, matrix_schema_errors = expand_applicability_matrix(acceptance_doc)
+        obligations, matrix_schema_errors = expand_applicability_matrix(trusted_acceptance_doc)
         errors.extend(matrix_schema_errors)
         if obligations and run_local:
             evidence_list, obl_errors = evaluate_obligation_evidence(obligations, detailed_outcomes)

@@ -253,10 +253,13 @@ def check_frozen_instances_executed(
     return violations
 
 
+_PYTEST_INVOCATION_ERROR_CODES: frozenset[int] = frozenset({2, 3, 4})
+
+
 def run_pytest_detailed(
     repo_root: Path,
     python_exe: Path,
-) -> tuple[bool, str, list[tuple[str, str, str, str]]]:
+) -> tuple[bool, str, list[tuple[str, str, str, str]] | None]:
     """Execute ``pytest`` in ``repo_root`` returning detailed JUnit instance outcomes.
 
     Parameters
@@ -268,8 +271,9 @@ def run_pytest_detailed(
 
     Returns
     -------
-    tuple[bool, str, list[tuple[str, str, str, str]]]
-        ``(passed, combined_output, detailed_junit_outcomes)``.
+    tuple[bool, str, list[tuple[str, str, str, str]] | None]
+        ``(passed, combined_output, detailed_junit_outcomes)``. Returns ``None``
+        for outcomes if ``pytest`` failed to start/configure or produced no JUnit XML.
     """
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     with tempfile.TemporaryDirectory(prefix="custos-junit-") as tmp_dir:
@@ -295,6 +299,8 @@ def run_pytest_detailed(
             check=False,
         )
         output = (proc.stdout + "\n" + proc.stderr).strip()
+        if proc.returncode in _PYTEST_INVOCATION_ERROR_CODES or not junit_path.is_file():
+            return False, output, None
         outcomes = parse_junit_instance_outcomes(junit_path)
         return proc.returncode == 0, output, outcomes
 
@@ -318,5 +324,7 @@ def run_pytest(
         ``(passed, combined_output, junit_outcomes)``.
     """
     passed, output, detailed = run_pytest_detailed(repo_root, python_exe)
+    if detailed is None:
+        return passed, output, []
     summary = [(cls, base, outcome) for cls, base, _raw, outcome in detailed]
     return passed, output, summary

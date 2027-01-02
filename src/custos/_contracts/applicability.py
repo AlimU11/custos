@@ -71,6 +71,18 @@ def _expand_applies_to(
             axes.append(axis)
             value_lists.append(list(dimensions[axis]))
         elif isinstance(spec, list) and all(isinstance(v, str) for v in spec):
+            if not spec:
+                errors.append(
+                    {
+                        "code": "matrix.empty_applies_to",
+                        "dimension": axis,
+                        "message": (
+                            f"applies_to for dimension '{axis}' must not be an empty list; "
+                            "declare explicit excluded cells with reasons instead."
+                        ),
+                    }
+                )
+                continue
             axes.append(axis)
             value_lists.append(list(spec))
         else:
