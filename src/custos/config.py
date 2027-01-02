@@ -167,6 +167,13 @@ class CustosConfig:
         Whether ``custos plan`` freezes fixtures and helpers referenced by frozen tests.
     profiles_dir : str
         Relative directory path containing consumer-defined acceptance profile YAML files.
+    require_attestation : bool
+        Whether ``custos accept`` requires HMAC-SHA256 receipt attestation by default.
+    attestation_key_env : str
+        Environment variable name holding the HMAC-SHA256 receipt attestation key.
+    enforce_reviewer_independence : bool
+        Whether ``verify`` and ``accept`` require ``review.json`` ``reviewer_id`` to differ
+        from all commit authors and committers in ``BASE..HEAD``.
     """
 
     runner: str = "pytest"
@@ -181,6 +188,9 @@ class CustosConfig:
     freeze_instances: bool = False
     freeze_dependencies: bool = False
     profiles_dir: str = ".custos/profiles"
+    require_attestation: bool = False
+    attestation_key_env: str = "CUSTOS_ATTESTATION_KEY"
+    enforce_reviewer_independence: bool = False
 
 
 def tier_rank(tier: str) -> int:
@@ -405,6 +415,19 @@ def load_config(repo_root: Path) -> CustosConfig:
     profiles_dir = custos_raw.get("profiles_dir", ".custos/profiles")
     if not isinstance(profiles_dir, str) or not profiles_dir.strip():
         raise ConfigError("[tool.custos].profiles_dir must be a non-empty string.")
+    require_attestation = _as_bool(
+        custos_raw.get("require_attestation"),
+        field_name="require_attestation",
+        default=False,
+    )
+    attestation_key_env = custos_raw.get("attestation_key_env", "CUSTOS_ATTESTATION_KEY")
+    if not isinstance(attestation_key_env, str) or not attestation_key_env.strip():
+        raise ConfigError("[tool.custos].attestation_key_env must be a non-empty string.")
+    enforce_reviewer_independence = _as_bool(
+        custos_raw.get("enforce_reviewer_independence"),
+        field_name="enforce_reviewer_independence",
+        default=False,
+    )
 
     default_tier = custos_raw.get("default_tier", "R2")
     if not isinstance(default_tier, str):
@@ -538,6 +561,9 @@ def load_config(repo_root: Path) -> CustosConfig:
         freeze_instances=freeze_instances,
         freeze_dependencies=freeze_dependencies,
         profiles_dir=profiles_dir,
+        require_attestation=require_attestation,
+        attestation_key_env=attestation_key_env.strip(),
+        enforce_reviewer_independence=enforce_reviewer_independence,
     )
 
 

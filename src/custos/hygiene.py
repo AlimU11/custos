@@ -13,8 +13,9 @@ import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from custos._git import GitError, list_tracked_files
+from custos._git import GitError, list_tracked_files, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._verification.receipts import write_receipt_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -771,6 +772,9 @@ def run_hygiene(
     wheel: bool = False,
     examples: bool = False,
     imports: bool = False,
+    base: str | None = None,
+    write_receipt: str | None = None,
+    attestation_key_env: str | None = None,
 ) -> CommandResult:
     """Run selected or configured ``custos hygiene`` checks.
 
@@ -790,12 +794,35 @@ def run_hygiene(
         Execute fenced Python code blocks in configured documentation files.
     imports : bool, default=False
         Invoke the optional ``tach`` import-boundary adapter.
+    base : str or None, default=None
+        Optional base Git revision recorded as ``base_sha`` in a hygiene receipt.
+    write_receipt : str or None, default=None
+        Optional file path where a SHA-bound ``kind: "hygiene"`` receipt is written.
+    attestation_key_env : str or None, default=None
+        Optional environment variable name holding the HMAC-SHA256 signing key.
 
     Returns
     -------
     CommandResult
         Structured hygiene report with exit code ``0``, ``1``, or ``2``.
     """
+    head_sha: str | None = None
+    base_sha: str | None = None
+    if write_receipt is not None:
+        try:
+            require_clean_checkout(repo_root)
+            head_sha = resolve_rev(repo_root, "HEAD")
+            if base is not None:
+                base_sha = resolve_rev(repo_root, base)
+        except GitError as exc:
+            return CommandResult(
+                command="hygiene",
+                status="error",
+                exit_code=EXIT_ERROR,
+                data={},
+                errors=({"code": exc.code, "message": str(exc)},),
+            )
+
     explicit = any((docs, leaks, wheel, examples, imports))
     run_docs = docs if explicit else (config.hygiene.docstrings == "numpy")
     run_leaks = leaks if explicit else bool(config.hygiene.forbid_regex)
@@ -841,21 +868,46 @@ def run_hygiene(
         errors.extend(imp_errors)
         has_tool_error = has_tool_error or imp_tool_err
 
-    data = {"checks": checks, "violation_count": len(errors)}
+    data: dict[str, Any] = {"checks": checks, "violation_count": len(errors)}
+    if head_sha is not None:
+        data["head_sha"] = head_sha
+    if base_sha is not None:
+        data["base_sha"] = base_sha
+
     if has_tool_error:
-        return CommandResult(
+        result = CommandResult(
             command="hygiene",
             status="error",
             exit_code=EXIT_ERROR,
             data=data,
             errors=tuple(errors),
         )
-    if errors:
-        return CommandResult(
+    elif errors:
+        result = CommandResult(
             command="hygiene",
             status="fail",
             exit_code=EXIT_FAIL,
             data=data,
             errors=tuple(errors),
         )
-    return CommandResult(command="hygiene", status="pass", exit_code=EXIT_OK, data=data)
+    else:
+        result = CommandResult(command="hygiene", status="pass", exit_code=EXIT_OK, data=data)
+
+    if write_receipt is not None and head_sha is not None:
+        receipt_payload: dict[str, Any] = {
+            "schema_version": 1,
+            "kind": "hygiene",
+            "head_sha": head_sha,
+            "checks": checks,
+            "violation_count": len(errors),
+            "status": result.status,
+            "exit_code": result.exit_code,
+        }
+        if base_sha is not None:
+            receipt_payload["base_sha"] = base_sha
+        write_receipt_file(
+            write_receipt,
+            receipt_payload,
+            key_env=attestation_key_env or config.attestation_key_env,
+        )
+    return result

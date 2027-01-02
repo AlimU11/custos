@@ -12,6 +12,7 @@ import yaml
 
 from custos._git import GitError, require_clean_checkout, resolve_rev
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
+from custos._verification.receipts import write_receipt_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -254,6 +255,7 @@ def run_mutate(
     config_path: str | None = None,
     base: str | None = None,
     write_receipt: str | None = None,
+    attestation_key_env: str | None = None,
 ) -> CommandResult:
     """Execute a YAML-configured semantic mutation suite on a clean Git checkout.
 
@@ -271,6 +273,8 @@ def run_mutate(
         Optional base Git revision recorded as ``base_sha`` in the mutation receipt.
     write_receipt : str or None, default=None
         Optional file path where a SHA-bound JSON receipt will be written.
+    attestation_key_env : str or None, default=None
+        Optional environment variable name holding the HMAC-SHA256 signing key.
 
     Returns
     -------
@@ -279,7 +283,7 @@ def run_mutate(
         ``KILLED``, ``1`` if any case fails to be killed, or ``2`` on dirty
         checkout / invalid configuration.
     """
-    del config  # Reserved for future runner overrides.
+    key_env = attestation_key_env or config.attestation_key_env
     try:
         require_clean_checkout(repo_root)
         head_sha = resolve_rev(repo_root, "HEAD")
@@ -420,8 +424,6 @@ def run_mutate(
         )
 
     if write_receipt is not None:
-        receipt_path = Path(write_receipt)
-        receipt_path.parent.mkdir(parents=True, exist_ok=True)
         receipt_payload: dict[str, Any] = {
             "schema_version": 1,
             "kind": "mutate",
@@ -433,8 +435,5 @@ def run_mutate(
         }
         if base_sha is not None:
             receipt_payload["base_sha"] = base_sha
-        receipt_path.write_text(
-            json.dumps(receipt_payload, sort_keys=True, separators=(",", ":")) + "\n",
-            encoding="utf-8",
-        )
+        write_receipt_file(write_receipt, receipt_payload, key_env=key_env)
     return result
