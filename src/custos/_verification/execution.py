@@ -32,6 +32,7 @@ from custos._git import (
 from custos._result import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandResult
 from custos._verification.planning import (
     check_frozen_tests,
+    resolve_frozen_plan_tier,
     resolve_trusted_acceptance_doc,
     resolve_trusted_frozen_instances,
     resolve_trusted_frozen_inventory,
@@ -40,6 +41,7 @@ from custos._verification.receipts import verify_review_verdict, write_receipt_f
 from custos.config import (
     CustosConfig,
     RiskDowngradeError,
+    max_tier,
     resolve_effective_tier,
     tier_rank,
 )
@@ -263,8 +265,33 @@ def run_verify(
                     errors=({"code": "plan.acceptance_invalid", "message": str(exc)},),
                 )
 
+    frozen_tier, frozen_tier_errors = resolve_frozen_plan_tier(
+        repo_root,
+        acceptance_doc=acceptance_doc,
+        frozen_arg=frozen,
+        change=change,
+        declared_tier=declared_tier,
+    )
+    if frozen_tier_errors:
+        return CommandResult(
+            command="verify",
+            status="fail",
+            exit_code=EXIT_FAIL,
+            data={
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "frozen_tier": frozen_tier,
+                "declared_tier": declared_tier,
+            },
+            errors=tuple(frozen_tier_errors),
+        )
+
     effective_declared = declared_tier
-    if effective_declared is None and acceptance_doc is not None:
+    if effective_declared is None and frozen_tier is not None:
+        effective_declared = frozen_tier
+    elif effective_declared is not None and frozen_tier is not None:
+        effective_declared = max_tier(effective_declared, frozen_tier)
+    elif effective_declared is None and acceptance_doc is not None:
         raw_tier = acceptance_doc.get("risk_tier")
         if isinstance(raw_tier, str):
             effective_declared = raw_tier
