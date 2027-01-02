@@ -38,13 +38,13 @@ The distribution is published on PyPI as `custos-legis`; the CLI command (`custo
 custos doctor
 custos tier --base BASE
 custos plan <change> --base BASE [--allow-empty-reason "..."] [--freeze-instances] [--freeze-dependencies] [--verify-red --change-type bugfix|feature|refactor] [--schema-version 1|2]
-custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH]
-custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR]
-custos dual-run --base BASE --trusted-cmd CMD --candidate-cmd CMD [--scenario ARGS ...] [--allow-diff KEY:REASON ...] [--write-receipt PATH]
+custos verify [change] --base BASE [--frozen PLAN] [--stage local|stand|all] [--review review.json] [--runner-python PATH] [--write-receipt PATH] [--attestation-key-env VAR]
+custos accept [change] --base BASE [--frozen PLAN] [--review review.json] [--receipt PATH ...] [--receipt-dir DIR] [--require-attestation] [--enforce-independent-review]
+custos dual-run --base BASE --trusted-cmd CMD --candidate-cmd CMD [--scenario ARGS ...] [--scenarios-file PATH] [--allow-diff KEY:REASON ...] [--write-receipt PATH]
 custos archive-check <archived> --base BASE [--frozen PLAN]
 custos evidence --base BASE [--retire-review retire.json] [--plan acceptance.yaml]
-custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports]
-custos mutate [--base BASE] [--suite NAME] [--write-receipt PATH]
+custos hygiene [--docs] [--leaks] [--wheel] [--examples] [--imports] [--write-receipt PATH] [--base BASE]
+custos mutate [--base BASE] [--suite NAME] [--write-receipt PATH] [--attestation-key-env VAR]
 custos skills sync [--target .agents/skills] [--force]
 ```
 
@@ -56,6 +56,10 @@ runner = "pytest" # or "unittest"
 runner_python = ".venv/bin/python" # optional; auto-detects project .venv when omitted
 openspec = true
 profiles_dir = ".custos/profiles" # optional; consumer-defined profiles extending built-ins
+# freeze_dependencies = true # optional; AST-hash local test helpers and fixtures at PLAN
+# require_attestation = true # optional; require HMAC-SHA256 receipt signatures in accept
+# attestation_key_env = "CUSTOS_ATTESTATION_KEY" # default env var for receipt HMAC key
+# enforce_reviewer_independence = true # optional; forbid self-approval against BASE..HEAD authors
 stand_commands = [
   ["{python}", "-m", "pytest", "-m", "integration"],
 ]
@@ -91,7 +95,9 @@ assert floor == "R0" and effective == "R1"
 
 ## Stage receipts and `R4` `dual_run` schema
 
-`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, and `custos dual-run --write-receipt PATH` emit SHA-bound JSON receipts consumed by `custos accept`. For `R4` changes, `custos dual-run` runs a trusted reference CLI and a candidate CLI against the same clean revision and control scenarios (justifying expected bug-fix differences via `--allow-diff "<error_code_or_scenario>:<reason>"`) and writes a `dual_run` receipt:
+`custos verify --write-receipt PATH`, `custos mutate --write-receipt PATH`, `custos dual-run --write-receipt PATH`, and `custos hygiene --write-receipt PATH` emit SHA-bound JSON receipts with embedded `provenance` (`custos_version`, `producer`, optional `ci_run_id`) consumed by `custos accept`. When `CUSTOS_ATTESTATION_KEY` (or `--attestation-key-env`) is set, receipts are signed with HMAC-SHA256 using the Python standard library; `custos accept --require-attestation` verifies every receipt signature before acceptance.
+
+For `R4` changes, `custos dual-run` runs a trusted reference CLI and a candidate CLI against the same clean revision and control scenarios (optionally validating independent expectations via `--scenarios-file PATH` and justifying expected bug-fix differences via `--allow-diff "<error_code_or_scenario>:<reason>"`) and writes a `dual_run` receipt:
 
 ```json
 {
@@ -101,17 +107,30 @@ assert floor == "R0" and effective == "R1"
   "head_sha": "<HEAD commit SHA>",
   "status": "pass",
   "exit_code": 0,
-  "trusted_version": "0.2.2",
-  "candidate_version": "0.3.0",
-  "scenarios": []
+  "trusted_version": "0.3.2",
+  "candidate_version": "0.4.0",
+  "scenarios": [],
+  "provenance": {
+    "custos_version": "0.4.0",
+    "producer": "ci"
+  }
 }
 ```
 
-Receipts are unsigned JSON reports bound to exact `base_sha`/`head_sha` pairs and intended to be produced in CI or isolated verification stages; `custos accept` always re-verifies Git ancestry, risk floors, and frozen `PLAN` tests directly from Git objects.
+In addition to receipt verification, `custos accept` always re-verifies Git ancestry, monotonic risk floors, frozen `PLAN` tests and frozen helper/fixture dependencies directly from Git objects, executable profile obligations declared in `PLAN` `acceptance.yaml`, and (when enabled) reviewer independence against `BASE..HEAD` commit authors.
 
 ## Status
 
-Release `v0.3.2` (`custos-legis`). All v0.3 capabilities — modular `_verification`/`_contracts`/`_adapters` internals, native `custos dual-run`, `acceptance.yaml` `schema_version: 2` with parameterized `frozen_instances` and 7-state applicability matrices, monotonic consumer-defined acceptance profiles, and pluggable Markdown example handlers — are implemented and specified under `openspec/specs/`.
+Release `v0.4.0` (`custos-legis`). Building on `v0.3` (modular internals, `acceptance.yaml` `schema_version: 2`, parameterized `frozen_instances`, 7-state applicability matrices, monotonic consumer profiles, and pluggable Markdown example handlers), `v0.4.0` adds:
+
+- **Frozen test helper & fixture dependencies** (`custos plan --freeze-dependencies`) with non-importing AST hashing enforced in `verify` and `accept`.
+- **Non-destructive red-phase verification** (`custos plan --verify-red --change-type bugfix|feature|refactor`) via `git archive` export of `BASE` overlaid with `PLAN` tests.
+- **HMAC-SHA256 receipt attestation & provenance** across `verify`, `mutate`, `dual-run`, and `hygiene` receipts, enforced via `custos accept --require-attestation`.
+- **Reviewer independence** (`enforce_reviewer_independence` / `--enforce-independent-review`) preventing self-approval against `BASE..HEAD` commit authors and committers.
+- **Executable profile obligations** enforced in `custos accept` directly from Git-trusted `PLAN` `acceptance.yaml`.
+- **Independent dual-run expectations** (`custos dual-run --scenarios-file PATH`) catching shared bugs where trusted and candidate CLIs fail identically.
+
+All capabilities are specified under `openspec/specs/`.
 
 > **Note on pytest frozen-test granularity (`schema_version: 1` vs `2`):** `schema_version: 1` verifies full module path, class name, and test function identity (`tests/pkg/test_mod.py::test_fn`) so identically named tests in different modules never collide. Opt-in `schema_version: 2` (`custos plan --freeze-instances` or `[tool.custos].freeze_instances = true`) additionally freezes concrete parameterized pytest nodeids (including dynamic `pytest_generate_tests` instances) and supports OpenSpec `Requirement -> Scenario -> Applicability` matrices with 7-state evidence classification (`PASSED`, `FAILED`, `SKIPPED`, `NOT_COLLECTED`, `ENV_ERROR`, `UNSUPPORTED`, `NOT_APPLICABLE`).
 
