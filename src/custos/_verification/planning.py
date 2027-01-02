@@ -776,6 +776,7 @@ def _run_red_phase_check(
     frozen_inventory: dict[str, dict[str, dict[str, Any]]],
     python_exe: Path,
     change_type: str,
+    attestation_key_env: str | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]], bool]:
     """Execute frozen tests on an isolated ``BASE`` export overlaid with ``PLAN`` tests.
 
@@ -816,7 +817,10 @@ def _run_red_phase_check(
             dest.write_text(content, encoding="utf-8")
 
         junit_path = Path(tmp_dir) / "red_junit.xml"
-        env = sanitized_subprocess_env(extra={"PYTHONDONTWRITEBYTECODE": "1"})
+        env = sanitized_subprocess_env(
+            extra={"PYTHONDONTWRITEBYTECODE": "1"},
+            key_env=attestation_key_env,
+        )
         cmd = [
             str(python_exe),
             "-m",
@@ -1108,7 +1112,10 @@ def run_plan(
         if frozen_inventory:
             py_exe = _resolve_plan_python(repo_root, config, runner_python)
             ok, collected, collect_out = collect_pytest_nodeids(
-                repo_root, py_exe, paths=sorted(frozen_inventory)
+                repo_root,
+                py_exe,
+                paths=sorted(frozen_inventory),
+                attestation_key_env=config.attestation_key_env,
             )
             if not ok:
                 return CommandResult(
@@ -1147,6 +1154,7 @@ def run_plan(
             frozen_inventory=frozen_inventory,
             python_exe=py_exe,
             change_type=change_type,
+            attestation_key_env=config.attestation_key_env,
         )
         red_phase_doc = {"change_type": change_type, "results": red_results}
         if red_errors:

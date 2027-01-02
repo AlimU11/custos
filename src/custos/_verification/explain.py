@@ -279,6 +279,7 @@ def run_explain(
         "effective_tier": effective_tier,
         "accepted": accepted,
         "sections": sections,
+        "trust_chain": acc_data.get("trust_chain", {}),
         "next_actions": next_actions,
     }
     return CommandResult(
@@ -371,6 +372,25 @@ def format_explain_text(result: CommandResult) -> str:
                 f"  FAIL  {item.get('code')}: {item.get('message')}"
                 for item in attest.get("errors", [])
             )
+
+    trust_chain = data.get("trust_chain")
+    if isinstance(trust_chain, dict) and trust_chain:
+        lines.append("")
+        lines.append("Trust chain:")
+        plan_sha = trust_chain.get("plan_sha")
+        head_sha = trust_chain.get("head_sha")
+        if plan_sha:
+            lines.append(f"  plan_sha: {str(plan_sha)[:12]}")
+        if head_sha:
+            lines.append(f"  head_sha: {str(head_sha)[:12]}")
+        producers = trust_chain.get("receipt_producers") or []
+        boundaries = trust_chain.get("trust_boundaries") or []
+        if producers:
+            lines.append(f"  receipt_producers: {', '.join(producers)}")
+        if boundaries:
+            lines.append(f"  trust_boundaries: {', '.join(boundaries)}")
+        if trust_chain.get("reviewer_id"):
+            lines.append(f"  reviewer_id: {trust_chain['reviewer_id']}")
 
     next_actions = data.get("next_actions", [])
     if isinstance(next_actions, list) and next_actions:

@@ -326,6 +326,7 @@ def _uv_build_wheels(
     dist_dir: Path,
     *,
     all_packages: bool,
+    env: dict[str, str],
 ) -> subprocess.CompletedProcess[str]:
     """Run ``uv build --wheel`` with offline-first fallback."""
     base_cmd = [uv_bin, "build", "--wheel"]
@@ -335,6 +336,7 @@ def _uv_build_wheels(
     proc = subprocess.run(
         offline_cmd,
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -347,6 +349,7 @@ def _uv_build_wheels(
     return subprocess.run(
         online_cmd,
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -359,6 +362,7 @@ def check_wheel_import(
     repo_root: Path,
     *,
     wheel_packages: Sequence[str] = (),
+    attestation_key_env: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Build wheel(s) and verify top-level imports inside an isolated virtual environment.
 
@@ -368,6 +372,8 @@ def check_wheel_import(
         Target repository root directory containing ``pyproject.toml``.
     wheel_packages : Sequence[str], default=()
         Optional package directory globs to build and verify together.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from child processes.
 
     Returns
     -------
@@ -386,6 +392,7 @@ def check_wheel_import(
             True,
         )
 
+    sub_env = sanitized_subprocess_env(key_env=attestation_key_env)
     targets, is_workspace = _discover_wheel_targets(repo_root, wheel_packages)
     with tempfile.TemporaryDirectory(prefix="custos-wheel-") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -393,7 +400,7 @@ def check_wheel_import(
         venv_dir = tmp_path / "venv"
 
         if is_workspace and not wheel_packages:
-            build = _uv_build_wheels(uv_bin, repo_root, dist_dir, all_packages=True)
+            build = _uv_build_wheels(uv_bin, repo_root, dist_dir, all_packages=True, env=sub_env)
             if build.returncode != 0:
                 return (
                     [
@@ -408,7 +415,7 @@ def check_wheel_import(
                 )
         else:
             for pkg_dir, _pkg_name in targets:
-                build = _uv_build_wheels(uv_bin, pkg_dir, dist_dir, all_packages=False)
+                build = _uv_build_wheels(uv_bin, pkg_dir, dist_dir, all_packages=False, env=sub_env)
                 if build.returncode != 0:
                     return (
                         [
@@ -438,6 +445,7 @@ def check_wheel_import(
         venv_proc = subprocess.run(
             [uv_bin, "venv", str(venv_dir)],
             cwd=tmp_path,
+            env=sub_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -470,6 +478,7 @@ def check_wheel_import(
                 *wheel_args,
             ],
             cwd=tmp_path,
+            env=sub_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -489,6 +498,7 @@ def check_wheel_import(
                     *wheel_args,
                 ],
                 cwd=tmp_path,
+                env=sub_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -513,7 +523,7 @@ def check_wheel_import(
             imp = subprocess.run(
                 [str(vpy), "-I", "-c", f"import {pkg_name}"],
                 cwd=tmp_path,
-                env=sanitized_subprocess_env(),
+                env=sub_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -722,13 +732,19 @@ def _expand_tokens(template: str, subst: dict[str, str]) -> str:
     return rendered
 
 
-def check_import_boundaries(repo_root: Path) -> tuple[list[dict[str, Any]], bool]:
+def check_import_boundaries(
+    repo_root: Path,
+    *,
+    attestation_key_env: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """Invoke the optional ``tach`` subprocess adapter for import-boundary checks.
 
     Parameters
     ----------
     repo_root : Path
         Target repository root directory.
+    attestation_key_env : str or None, default=None
+        Optional custom attestation key env var to strip from the child process.
 
     Returns
     -------
@@ -751,6 +767,7 @@ def check_import_boundaries(repo_root: Path) -> tuple[list[dict[str, Any]], bool
     proc = subprocess.run(
         [tach_bin, "check"],
         cwd=repo_root,
+        env=sanitized_subprocess_env(key_env=attestation_key_env),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -851,9 +868,12 @@ def run_hygiene(
         checks["leaks"] = "pass" if not leak_errors else "fail"
         errors.extend(leak_errors)
 
+    eff_key_env = attestation_key_env or config.attestation_key_env
     if run_wheel:
         wheel_errors, wheel_tool_err = check_wheel_import(
-            repo_root, wheel_packages=config.hygiene.wheel_packages
+            repo_root,
+            wheel_packages=config.hygiene.wheel_packages,
+            attestation_key_env=eff_key_env,
         )
         checks["wheel"] = "pass" if not wheel_errors else ("error" if wheel_tool_err else "fail")
         errors.extend(wheel_errors)
@@ -865,13 +885,15 @@ def run_hygiene(
             config.hygiene.docs_examples,
             example_handlers=config.hygiene.example_handlers,
             python_exe=_resolve_example_python(repo_root, config),
-            attestation_key_env=attestation_key_env or config.attestation_key_env,
+            attestation_key_env=eff_key_env,
         )
         checks["examples"] = "pass" if not ex_errors else "fail"
         errors.extend(ex_errors)
 
     if run_imports:
-        imp_errors, imp_tool_err = check_import_boundaries(repo_root)
+        imp_errors, imp_tool_err = check_import_boundaries(
+            repo_root, attestation_key_env=eff_key_env
+        )
         checks["imports"] = "pass" if not imp_errors else ("error" if imp_tool_err else "fail")
         errors.extend(imp_errors)
         has_tool_error = has_tool_error or imp_tool_err

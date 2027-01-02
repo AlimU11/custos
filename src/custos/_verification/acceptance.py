@@ -217,6 +217,10 @@ def run_accept(
     errors: list[dict[str, Any]] = []
     checks: dict[str, Any] = {}
     trusted_acc: dict[str, Any] | None = acceptance_doc
+    plan_sha: str | None = None
+    reviewer_id: str | None = None
+    receipt_producers: set[str] = set()
+    trust_boundaries: set[str] = set()
 
     if rank >= _TIER_R2_RANK:
         frozen_inventory, plan_sha, plan_errors, is_plan_tool_error = (
@@ -332,6 +336,9 @@ def run_accept(
         errors.extend(review_errors)
         if review_doc is not None:
             checks["review_verdict"] = review_doc.get("verdict")
+            raw_reviewer = review_doc.get("reviewer_id")
+            if isinstance(raw_reviewer, str) and raw_reviewer.strip():
+                reviewer_id = raw_reviewer.strip()
         if not review_errors:
             satisfied.add("review")
 
@@ -414,6 +421,23 @@ def run_accept(
             )
             continue
 
+        prov = doc.get("provenance")
+        if isinstance(prov, dict):
+            raw_producer = prov.get("producer")
+            if isinstance(raw_producer, str) and raw_producer:
+                receipt_producers.add(raw_producer)
+            raw_boundary = prov.get("trust_boundary")
+            if isinstance(raw_boundary, str) and raw_boundary:
+                trust_boundaries.add(raw_boundary)
+            elif doc.get("attestation") is not None:
+                trust_boundaries.add("inline")
+            else:
+                trust_boundaries.add("unsigned")
+        elif doc.get("attestation") is not None:
+            trust_boundaries.add("inline")
+        else:
+            trust_boundaries.add("unsigned")
+
         if kind == "verify":
             rcpt_tier = doc.get("effective_tier")
             min_verify_rank = min(rank, _TIER_R3_RANK)
@@ -479,6 +503,13 @@ def run_accept(
     )
 
     accepted = not errors
+    trust_chain: dict[str, Any] = {
+        "plan_sha": plan_sha,
+        "head_sha": head_sha,
+        "receipt_producers": sorted(receipt_producers),
+        "trust_boundaries": sorted(trust_boundaries),
+        "reviewer_id": reviewer_id,
+    }
     data: dict[str, Any] = {
         "base_sha": base_sha,
         "head_sha": head_sha,
@@ -489,6 +520,7 @@ def run_accept(
         "satisfied_obligations": sorted(satisfied),
         "missing_obligations": missing_obligations,
         "checks": checks,
+        "trust_chain": trust_chain,
     }
     if not accepted:
         return CommandResult(

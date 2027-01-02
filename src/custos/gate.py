@@ -14,11 +14,13 @@ from custos._verification.execution import run_verify
 from custos._verification.explain import format_explain_text, run_explain, run_init
 from custos._verification.planning import run_plan
 from custos._verification.provenance import run_doctor, run_tier
+from custos._verification.receipts import run_attest
 
 __all__ = [
     "format_explain_text",
     "run_accept",
     "run_archive_check",
+    "run_attest",
     "run_doctor",
     "run_dual_run",
     "run_explain",
