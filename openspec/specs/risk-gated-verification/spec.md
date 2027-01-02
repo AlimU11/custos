@@ -7,7 +7,7 @@ Enforce path-floor risk tiers (`R0`–`R4`), append-only frozen contract tests (
 ## Requirements
 
 ### Requirement: Path-Floor Risk Tier Resolution
-The CLI SHALL compute the minimum risk tier (`R0`, `R1`, `R2`, `R3`, or `R4`) for a clean Git range `BASE..HEAD` from `[tool.custos.risk_floor]` glob patterns in `pyproject.toml`, allowing explicit escalation and rejecting any downgrade below the computed floor.
+The CLI SHALL compute the minimum risk tier (`R0`–`R4`) for a clean Git range `BASE..HEAD` from `[tool.custos.risk_floor]` glob patterns, any Git-trusted frozen `PLAN` `risk_tier`, and any profile `minimum_tier`. Escalation above the floor SHALL be allowed, downgrading below the path floor SHALL emit `risk.downgrade_forbidden`, and downgrading below a frozen `PLAN` tier (via `--tier` or working-tree `acceptance.yaml`) SHALL emit `risk.frozen_tier_downgrade`.
 
 #### Scenario: Escalation above path floor is accepted
 - **WHEN** changed files match only `R1` path rules and the change declares risk tier `R2`
@@ -16,6 +16,10 @@ The CLI SHALL compute the minimum risk tier (`R0`, `R1`, `R2`, `R3`, or `R4`) fo
 #### Scenario: Downgrade below path floor is rejected
 - **WHEN** any changed file matches an `R3` path rule and the change declares risk tier `R1` or `R2`
 - **THEN** verification SHALL exit with code `1` and emit error code `risk.downgrade_forbidden`
+
+#### Scenario: Downgrade below frozen PLAN tier is rejected
+- **WHEN** a Git-trusted `PLAN` freezes `risk_tier: R3` (or `R2`) and `custos verify` or `custos accept` is invoked with `--tier R2` or with working-tree `acceptance.yaml` lowered to `R1`
+- **THEN** the command SHALL exit with code `1` and emit error code `risk.frozen_tier_downgrade`
 
 ### Requirement: Append-Only Frozen Contract Tests
 For changes at effective tier `R2` or higher, `custos plan` SHALL record the `PLAN` commit SHA and AST inventory of frozen `test_*` functions, and `custos verify` SHALL permit adding new `test_*` functions after `PLAN` while rejecting deletion or modification of any frozen `test_*` function.
@@ -70,7 +74,7 @@ All revision-bound commands (`tier`, `plan`, `verify`, `archive-check`, `evidenc
 - **THEN** shared checks (`evidence`, frozen tests, `review`) SHALL execute once, local tests and stand commands SHALL both execute with separate status entries under `checks.local` and `checks.stand`, and `remaining_obligations` for `R3` SHALL exclude `stage:stand`
 
 ### Requirement: SHA-Bound Stage Receipts and Unified Change Acceptance
-`custos verify`, `custos mutate`, and `custos dual-run` SHALL write compact SHA-bound JSON receipts via `--write-receipt PATH`. `custos accept` SHALL require exact `base_sha` and `head_sha` matching on `verify` and `dual_run` receipts (rejecting missing `base_sha`), verify `base_sha` on `mutate` receipts when present, and confirm all tier obligations pass before emitting `accepted: true`.
+`custos verify`, `custos mutate`, and `custos dual-run` SHALL write compact SHA-bound JSON receipts via `--write-receipt PATH`. `custos accept` SHALL require exact `base_sha` and `head_sha` matching on `verify` and `dual_run` receipts, reject `verify` receipts whose `effective_tier` is below the resolved acceptance tier (`accept.receipt_tier_insufficient`), verify `base_sha` on `mutate` receipts when present, and confirm all tier obligations pass before emitting `accepted: true`.
 
 #### Scenario: R3 change acceptance succeeds when all SHA-bound receipts match HEAD
 - **WHEN** `custos accept` runs at effective tier `R3` with passing SHA-bound receipts for `stage:local`, `stage:stand`, `mutate`, and an independent `review.json` matching `BASE` and `HEAD`
@@ -79,6 +83,10 @@ All revision-bound commands (`tier`, `plan`, `verify`, `archive-check`, `evidenc
 #### Scenario: Missing or stale stage receipt blocks R3 acceptance
 - **WHEN** `custos accept` runs at effective tier `R3` without a `mutate` receipt or with a receipt whose `head_sha` or `base_sha` does not match `BASE..HEAD` (including a `verify` or `dual_run` receipt missing `base_sha`)
 - **THEN** `custos accept` SHALL exit with code `1`, emit `accepted: false`, and report `accept.missing_obligation` or `accept.receipt_sha_mismatch`
+
+#### Scenario: Lower-tier verify receipt is rejected for higher-tier acceptance
+- **WHEN** `custos accept` runs at effective tier `R3` with a `verify` receipt recorded at `effective_tier: "R2"`
+- **THEN** `custos accept` SHALL exit with code `1`, emit `accepted: false`, and report `accept.receipt_tier_insufficient`
 
 ### Requirement: OpenSpec Delta Scenario Preservation in Archive Check
 `custos archive-check` SHALL inspect delta specification files (`specs/**/spec.md`) in the archived change and verify that every `#### Scenario:` declared under `## ADDED Requirements` or `## MODIFIED Requirements` is present in the corresponding main specification under `openspec/specs/`.
